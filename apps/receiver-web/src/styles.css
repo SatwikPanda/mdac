@@ -216,3 +216,20 @@ input[type='range'] {
   font-size: 0.86rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+.auto-sync-box {
+  background: #0e131b;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-sync-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.84rem;
+}

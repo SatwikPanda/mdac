@@ -278,6 +278,7 @@ export class ReceiverWsClient {
     if (parsed.kind === 'time_sync_resp') {
       const t4Us = performance.now() * 1000;
       this.timeSync.ingestResponse(parsed.t1Us, parsed.t2Us, parsed.t3Us, t4Us);
+      this.renderer.setJitterMs(this.timeSync.getJitterMs());
       if (this.streamState === 'streaming' && this.status === 'syncing') {
         this.status = 'playing';
         this.statusMessage = 'Live audio active';

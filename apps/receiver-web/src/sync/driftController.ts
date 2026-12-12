@@ -1,18 +1,21 @@
 export const DEADBAND_SEC = 0.002;
 export const HARD_RESYNC_SEC = 0.04;
 export const MAX_RATE_DELTA = 0.005;
-export const MIN_BUFFER_FLOOR_SEC = 0.08;
+export const MIN_BUFFER_FLOOR_SEC = 0.06;
 const KP = 0.25;
 const KI = 0.05;
 
-export function computeEffectiveLeadSec(
+export function computeAutoPlayoutLeadSec(
   groupDelaySec: number,
   reportedOutputLatencySec: number,
-  manualCalSec: number,
+  jitterMs: number,
+  fineTuneSec: number,
 ): number {
+  const jitterFloor =
+    MIN_BUFFER_FLOOR_SEC + Math.min(0.08, Math.max(0, jitterMs / 1000) * 1.5);
   return Math.max(
-    MIN_BUFFER_FLOOR_SEC,
-    groupDelaySec - reportedOutputLatencySec - manualCalSec,
+    jitterFloor,
+    groupDelaySec - reportedOutputLatencySec - fineTuneSec,
   );
 }
 

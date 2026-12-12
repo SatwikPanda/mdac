@@ -4,7 +4,7 @@ import {
   MAX_RATE_DELTA,
   MIN_BUFFER_FLOOR_SEC,
   applyMicroFadeIn,
-  computeEffectiveLeadSec,
+  computeAutoPlayoutLeadSec,
 } from './driftController';
 
 describe('DriftController', () => {
@@ -43,8 +43,9 @@ describe('DriftController', () => {
     expect(buf[3]).toBeCloseTo(0.75);
   });
 
-  it('clamps effective playout lead to >= 80ms even when Bluetooth outputLatency exceeds groupDelay', () => {
-    expect(computeEffectiveLeadSec(0.15, 0.28, 0)).toBeCloseTo(MIN_BUFFER_FLOOR_SEC);
-    expect(computeEffectiveLeadSec(0.3, 0.2, 0)).toBeCloseTo(0.1);
+  it('computes automatic playout lead with jitter floor even when BT outputLatency exceeds groupDelay', () => {
+    expect(computeAutoPlayoutLeadSec(0.15, 0.28, 0, 0)).toBeCloseTo(MIN_BUFFER_FLOOR_SEC);
+    expect(computeAutoPlayoutLeadSec(0.15, 0.28, 20, 0)).toBeCloseTo(0.09);
+    expect(computeAutoPlayoutLeadSec(0.36, 0.22, 10, 0)).toBeCloseTo(0.14);
   });
 });

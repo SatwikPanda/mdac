@@ -221,7 +221,7 @@ async fn handle_ws_connection(mut socket: WebSocket, addr: SocketAddr, state: Ap
                             buffer_ms,
                             sync_error_ms,
                             manual_cal_ms,
-                            reported_output_latency_ms: _,
+                            reported_output_latency_ms,
                             dropped_late_frames,
                             muted,
                         } => {
@@ -232,6 +232,7 @@ async fn handle_ws_connection(mut socket: WebSocket, addr: SocketAddr, state: Ap
                                 buffer_ms,
                                 sync_error_ms,
                                 manual_cal_ms,
+                                reported_output_latency_ms,
                                 dropped_late_frames,
                                 muted,
                             );

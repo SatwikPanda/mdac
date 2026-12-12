@@ -44,6 +44,7 @@ pub struct ReceiverSnapshot {
     pub buffer_ms: f32,
     pub sync_error_ms: f32,
     pub manual_cal_ms: i16,
+    pub reported_output_latency_ms: f32,
     pub dropped_late_frames: u32,
     pub dropped_tx_frames: u64,
     pub muted: bool,
@@ -83,6 +84,7 @@ struct ReceiverEntry {
     buffer_ms: f32,
     sync_error_ms: f32,
     manual_cal_ms: i16,
+    reported_output_latency_ms: f32,
     dropped_late_frames: u32,
     muted: bool,
 }
@@ -198,6 +200,7 @@ impl SessionManager {
                 buffer_ms: r.buffer_ms,
                 sync_error_ms: r.sync_error_ms,
                 manual_cal_ms: r.manual_cal_ms,
+                reported_output_latency_ms: r.reported_output_latency_ms,
                 dropped_late_frames: r.dropped_late_frames,
                 dropped_tx_frames: drop_lookup(r.device_id),
                 muted: r.muted,
@@ -379,6 +382,7 @@ impl SessionManager {
             buffer_ms: 0.0,
             sync_error_ms: 0.0,
             manual_cal_ms: 0,
+            reported_output_latency_ms: 0.0,
             dropped_late_frames: 0,
             muted: false,
         };
@@ -406,19 +410,27 @@ impl SessionManager {
         buffer_ms: f32,
         sync_error_ms: f32,
         manual_cal_ms: i16,
+        reported_output_latency_ms: f32,
         dropped_late_frames: u32,
         muted: bool,
     ) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(r) = g.receivers.get_mut(&device_id) {
-            r.last_seen = Instant::now();
-            r.rtt_ms = rtt_ms;
-            r.jitter_ms = jitter_ms;
-            r.buffer_ms = buffer_ms;
-            r.sync_error_ms = sync_error_ms;
-            r.manual_cal_ms = manual_cal_ms;
-            r.dropped_late_frames = dropped_late_frames;
-            r.muted = muted;
+        let broadcast_status = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = g.receivers.get_mut(&device_id) {
+                r.last_seen = Instant::now();
+                r.rtt_ms = rtt_ms;
+                r.jitter_ms = jitter_ms;
+                r.buffer_ms = buffer_ms;
+                r.sync_error_ms = sync_error_ms;
+                r.manual_cal_ms = manual_cal_ms;
+                r.reported_output_latency_ms = reported_output_latency_ms;
+                r.dropped_late_frames = dropped_late_frames;
+                r.muted = muted;
+            }
+            Self::recompute_group_delay_locked(&mut g)
+        };
+        if let Some(status) = broadcast_status {
+            let _ = self.control_tx.send(ControlBroadcast::Status(status));
         }
     }
 
@@ -435,6 +447,7 @@ impl SessionManager {
             if g.receivers.remove(&device_id).is_none() {
                 return;
             }
+            let _ = Self::recompute_group_delay_locked(&mut g);
             ServerControlMsg::SessionStatus {
                 state: g.state,
                 listener_count: g.receivers.len() as u16,
@@ -463,6 +476,26 @@ impl SessionManager {
         existed
     }
 
+    fn recompute_group_delay_locked(g: &mut SessionInner) -> Option<ServerControlMsg> {
+        let pairs: Vec<(f32, f32)> = g
+            .receivers
+            .values()
+            .map(|r| (r.reported_output_latency_ms, r.jitter_ms))
+            .collect();
+        let next_ms = compute_auto_group_delay_ms(&pairs);
+        let prev_ms = g.audio_config.recommended_group_delay_ms;
+        if next_ms.abs_diff(prev_ms) >= 15 {
+            g.audio_config.recommended_group_delay_ms = next_ms;
+            Some(ServerControlMsg::SessionStatus {
+                state: g.state,
+                listener_count: g.receivers.len() as u16,
+                audio_config: g.audio_config.clone(),
+            })
+        } else {
+            None
+        }
+    }
+
     fn record_failure(map: &mut HashMap<IpAddr, RateLimitState>, ip: IpAddr, now: Instant) {
         let state = map.entry(ip).or_insert_with(|| RateLimitState {
             failures: Vec::new(),
@@ -476,6 +509,24 @@ impl SessionManager {
             state.blocked_until = Some(now + Duration::from_secs(60));
         }
     }
+}
+
+pub fn compute_auto_group_delay_ms(receivers: &[(f32, f32)]) -> u16 {
+    if receivers.is_empty() {
+        return 200;
+    }
+    let mut max_out = 0.0f32;
+    let mut max_jit = 0.0f32;
+    for &(out_ms, jit_ms) in receivers {
+        if out_ms.is_finite() {
+            max_out = max_out.max(out_ms.clamp(0.0, 350.0));
+        }
+        if jit_ms.is_finite() {
+            max_jit = max_jit.max(jit_ms.clamp(0.0, 80.0));
+        }
+    }
+    let jit_margin = (max_jit * 2.0).max(40.0);
+    (max_out + jit_margin + 80.0).round().clamp(140.0, 480.0) as u16
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -545,5 +596,17 @@ mod tests {
             )
             .expect("valid join");
         assert_eq!(ok.0, 1);
+    }
+
+    #[test]
+    fn computes_auto_group_delay_for_wired_and_bluetooth_mix() {
+        assert_eq!(compute_auto_group_delay_ms(&[]), 200);
+        // Wired-only (15ms output latency, 5ms jitter -> 15 + 40 + 80 = 135 -> clamped 140)
+        assert_eq!(compute_auto_group_delay_ms(&[(15.0, 5.0)]), 140);
+        // Mixed wired (15ms) + Bluetooth (240ms, 10ms jitter -> 240 + 40 + 80 = 360)
+        assert_eq!(
+            compute_auto_group_delay_ms(&[(15.0, 5.0), (240.0, 10.0)]),
+            360
+        );
     }
 }

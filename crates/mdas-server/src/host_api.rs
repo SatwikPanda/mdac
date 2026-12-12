@@ -365,7 +365,7 @@ const HOST_DASHBOARD_HTML: &str = r#"<!doctype html>
     <div class="brand-group">
       <span class="brand">MDAS HOST</span>
       <span id="stateBadge" class="pill pill-streaming">STREAMING</span>
-      <span class="spec">48 kHz Stereo · 128 kbps Opus · 20 ms</span>
+      <span class="spec" id="specLine">48 kHz Stereo · 128 kbps Opus · Auto Sync: 300 ms</span>
     </div>
     <div class="meter-wrap">
       <span class="meter-label">System Audio</span>
@@ -478,8 +478,9 @@ const HOST_DASHBOARD_HTML: &str = r#"<!doctype html>
       document.getElementById('activeDevLabel').textContent = data.activeAudioDevice || 'Default';
       const audioSel = document.getElementById('audioDev');
       const curSel = data.selectedAudioDevice || '';
-      const opts = [`<option value="" ${curSel === '' ? 'selected' : ''}>Windows Default Output (${esc(data.activeAudioDevice || 'Auto')})</option>`]
+      const opts = [`<option value="" ${curSel === '' ? 'selected' : ''}>All System Audio (Windows Process Loopback — Auto)</option>`]
         .concat((data.audioDevices || []).map(d => `<option value="${esc(d)}" ${curSel === d ? 'selected' : ''}>${esc(d)}</option>`));
+      document.getElementById('specLine').textContent = `48 kHz Stereo · 128 kbps Opus · Auto Sync: ${data.session.audioConfig?.recommendedGroupDelayMs ?? 200} ms`;
       if (audioSel.dataset.sig !== JSON.stringify([curSel, data.audioDevices, data.activeAudioDevice])) {
         audioSel.dataset.sig = JSON.stringify([curSel, data.audioDevices, data.activeAudioDevice]);
         audioSel.innerHTML = opts.join('');

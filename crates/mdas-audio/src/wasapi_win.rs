@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wasapi::{
-    initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat,
+    initialize_mta, AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat,
 };
 
 use crate::traits::{AudioCaptureSource, AudioError, PcmChunk};
@@ -20,7 +20,7 @@ impl Default for WasapiLoopbackCapture {
         Self {
             selected_device: Arc::new(Mutex::new(None)),
             reopen_flag: Arc::new(AtomicBool::new(false)),
-            active_device_out: Arc::new(Mutex::new("Default Output".into())),
+            active_device_out: Arc::new(Mutex::new("All System Audio (Auto)".into())),
         }
     }
 }
@@ -90,22 +90,44 @@ impl AudioCaptureSource for WasapiLoopbackCapture {
     }
 }
 
-fn run_wasapi_session(
-    cfg: &WasapiLoopbackCapture,
-    producer: &mut rtrb::Producer<PcmChunk>,
-    stop_flag: &Arc<AtomicBool>,
-    discontinuity: &mut bool,
-) -> Result<(), AudioError> {
+fn open_loopback_client(
+    filter: Option<&str>,
+) -> Result<(AudioClient, WaveFormat, String), AudioError> {
+    // When Auto (no specific render endpoint chosen), prefer Windows 10/11 Process Loopback
+    // excluding only our own PID. This captures all system audio directly from the Windows
+    // software mixer regardless of virtual 7.1 surround APOs or output switching.
+    if filter.is_none() {
+        let own_pid = std::process::id();
+        match AudioClient::new_application_loopback_client(own_pid, false) {
+            Ok(mut client) => {
+                let desired_fmt = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
+                let mode = StreamMode::PollingShared {
+                    autoconvert: true,
+                    buffer_duration_hns: 200_000,
+                };
+                if client
+                    .initialize_client(&desired_fmt, &Direction::Capture, &mode)
+                    .is_ok()
+                {
+                    let label = "All System Audio (Windows Process Loopback)".to_string();
+                    tracing::info!(
+                        "Opening WASAPI Process Loopback (excluding PID {own_pid}): 48000 Hz, 2 ch, 32-bit Float"
+                    );
+                    return Ok((client, desired_fmt, label));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Process loopback unavailable ({e}); falling back to default render endpoint"
+                );
+            }
+        }
+    }
+
     let enumerator = DeviceEnumerator::new()
         .map_err(|e| AudioError::CaptureInit(format!("DeviceEnumerator: {e}")))?;
 
-    let filter = cfg
-        .selected_device
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-
-    let device = if let Some(filter_name) = &filter {
+    let device = if let Some(filter_name) = filter {
         let col = enumerator
             .get_device_collection(&Direction::Render)
             .map_err(|e| AudioError::CaptureInit(format!("get_device_collection: {e}")))?;
@@ -113,7 +135,7 @@ fn run_wasapi_session(
         for dev in &col {
             if let Ok(dev) = dev {
                 if let Ok(name) = dev.get_friendlyname() {
-                    if name == *filter_name
+                    if name == filter_name
                         || name
                             .to_ascii_lowercase()
                             .contains(&filter_name.to_ascii_lowercase())
@@ -139,13 +161,6 @@ fn run_wasapi_session(
     let dev_name = device
         .get_friendlyname()
         .unwrap_or_else(|_| "Default Output".into());
-    {
-        let mut g = cfg
-            .active_device_out
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *g = dev_name.clone();
-    }
 
     let mut audio_client = device
         .get_iaudioclient()
@@ -159,23 +174,50 @@ fn run_wasapi_session(
     let sample_rate = mix_format.get_samplespersec();
     let bits_per_sample = mix_format.get_bitspersample();
     let valid_bits = mix_format.get_validbitspersample();
-    let block_align = mix_format.get_blockalign() as usize;
-    let subformat = mix_format
-        .get_subformat()
-        .unwrap_or(SampleType::Float);
+    let subformat = mix_format.get_subformat().unwrap_or(SampleType::Float);
 
     tracing::info!(
-        "Opening WASAPI loopback on '{dev_name}': {sample_rate} Hz, {channels} ch, {bits_per_sample}-bit (valid {valid_bits}) {subformat}"
+        "Opening WASAPI endpoint loopback on '{dev_name}': {sample_rate} Hz, {channels} ch, {bits_per_sample}-bit (valid {valid_bits}) {subformat}"
     );
 
     let stream_mode = StreamMode::PollingShared {
         autoconvert: false,
-        buffer_duration_hns: 2_000_000, // 200ms shared buffer
+        buffer_duration_hns: 2_000_000,
     };
 
     audio_client
         .initialize_client(&mix_format, &Direction::Capture, &stream_mode)
         .map_err(|e| AudioError::CaptureInit(format!("initialize_client: {e}")))?;
+
+    Ok((audio_client, mix_format, dev_name))
+}
+
+fn run_wasapi_session(
+    cfg: &WasapiLoopbackCapture,
+    producer: &mut rtrb::Producer<PcmChunk>,
+    stop_flag: &Arc<AtomicBool>,
+    discontinuity: &mut bool,
+) -> Result<(), AudioError> {
+    let filter = cfg
+        .selected_device
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let (audio_client, mix_format, dev_name) = open_loopback_client(filter.as_deref())?;
+    {
+        let mut g = cfg
+            .active_device_out
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *g = dev_name;
+    }
+
+    let channels = mix_format.get_nchannels();
+    let sample_rate = mix_format.get_samplespersec();
+    let bits_per_sample = mix_format.get_bitspersample();
+    let block_align = mix_format.get_blockalign() as usize;
+    let subformat = mix_format.get_subformat().unwrap_or(SampleType::Float);
 
     let capture_client = audio_client
         .get_audiocaptureclient()
@@ -336,7 +378,6 @@ fn decode_deque_samples(
             }
         }
         _ => {
-            // Drain unsupported byte alignment safely as silence
             for _ in 0..complete_bytes {
                 let _ = queue.pop_front();
             }

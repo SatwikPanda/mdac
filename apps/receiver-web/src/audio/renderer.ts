@@ -1,7 +1,7 @@
 import {
   DriftController,
   applyMicroFadeIn,
-  computeEffectiveLeadSec,
+  computeAutoPlayoutLeadSec,
 } from '../sync/driftController';
 import { TimeSyncEngine } from '../sync/timeSync';
 
@@ -9,6 +9,9 @@ export interface RendererStats {
   bufferMs: number;
   syncErrorMs: number;
   reportedOutputLatencyMs: number;
+  osLatencyAvailable: boolean;
+  groupDelayMs: number;
+  effectiveLeadMs: number;
   droppedLateFrames: number;
   hardResyncCount: number;
   playbackRate: number;
@@ -27,6 +30,7 @@ export interface AudioRenderer {
   setVolume(volume01: number): void;
   setMuted(muted: boolean): void;
   setGroupDelayMs(delayMs: number): void;
+  setJitterMs(jitterMs: number): void;
   setManualCalibrationMs(calMs: number): void;
   flush(): void;
   getStats(): RendererStats;
@@ -45,8 +49,10 @@ export class LookAheadBufferRenderer implements AudioRenderer {
 
   private volume01 = 1.0;
   private muted = false;
-  private groupDelaySec = 0.3;
+  private groupDelaySec = 0.2;
+  private jitterMs = 10;
   private manualCalSec = 0.0;
+  private lastEffectiveLeadMs = 200;
 
   private initialized = false;
   private nextPlayTimeCtx = 0;
@@ -95,6 +101,10 @@ export class LookAheadBufferRenderer implements AudioRenderer {
     this.groupDelaySec = Math.min(0.6, Math.max(0.06, delayMs / 1000));
   }
 
+  public setJitterMs(jitterMs: number): void {
+    this.jitterMs = Math.max(0, jitterMs);
+  }
+
   public setManualCalibrationMs(calMs: number): void {
     this.manualCalSec = Math.min(0.3, Math.max(-0.3, calMs / 1000));
   }
@@ -109,6 +119,14 @@ export class LookAheadBufferRenderer implements AudioRenderer {
     if (!this.ctx || !this.gainNode) return;
     const target = this.muted ? 0 : this.volume01;
     this.gainNode.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
+  }
+
+  private hasOsOutputLatency(): boolean {
+    return (
+      this.ctx !== null &&
+      typeof this.ctx.outputLatency === 'number' &&
+      this.ctx.outputLatency > 0.005
+    );
   }
 
   private getReportedOutputLatencySec(): number {
@@ -158,11 +176,13 @@ export class LookAheadBufferRenderer implements AudioRenderer {
     const frameDurSec = numSamples / sampleRate;
     const nowCtx = ctx.currentTime;
 
-    const effectiveLeadSec = computeEffectiveLeadSec(
+    const effectiveLeadSec = computeAutoPlayoutLeadSec(
       this.groupDelaySec,
       this.getReportedOutputLatencySec(),
+      this.jitterMs,
       this.manualCalSec,
     );
+    this.lastEffectiveLeadMs = effectiveLeadSec * 1000;
     const idealPlayCtx = this.hostTsUsToCtxSec(ctx, hostTsUs) + effectiveLeadSec;
 
     // Drop frames already too far in the past
@@ -211,6 +231,9 @@ export class LookAheadBufferRenderer implements AudioRenderer {
       bufferMs,
       syncErrorMs: this.lastSyncErrorMs,
       reportedOutputLatencyMs: this.getReportedOutputLatencySec() * 1000,
+      osLatencyAvailable: this.hasOsOutputLatency(),
+      groupDelayMs: this.groupDelaySec * 1000,
+      effectiveLeadMs: this.lastEffectiveLeadMs,
       droppedLateFrames: this.droppedLateFrames,
       hardResyncCount: this.hardResyncCount,
       playbackRate: this.lastPlaybackRate,

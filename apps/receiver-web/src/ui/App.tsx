@@ -34,6 +34,7 @@ export function App() {
     }
   });
   const [showDiag, setShowDiag] = useState(false);
+  const [showManualCal, setShowManualCal] = useState(false);
   const [snapshot, setSnapshot] = useState<ClientSnapshot | null>(null);
 
   const timeSyncRef = useRef<TimeSyncEngine | null>(null);
@@ -247,33 +248,59 @@ export function App() {
             />
           </label>
 
-          <div class="slider-block">
+          <div class="auto-sync-box">
             <div class="slider-label">
-              <span>Bluetooth Sync Offset</span>
-              <span>{manualCalMs > 0 ? `+${manualCalMs} ms` : `${manualCalMs} ms`}</span>
+              <span>Automatic Sync Offset</span>
+              <span class="badge badge-good">AUTO</span>
             </div>
-            <input
-              type="range"
-              min={-250}
-              max={250}
-              step={5}
-              value={manualCalMs}
-              onInput={(e) => handleCalChange(Number((e.target as HTMLInputElement).value))}
-            />
-            <div class="preset-row">
-              <button class="chip" onClick={() => handleCalChange(0)}>
-                Wired (0ms)
-              </button>
-              <button class="chip" onClick={() => handleCalChange(170)}>
-                AirPods (+170ms)
-              </button>
-              <button class="chip" onClick={() => handleCalChange(210)}>
-                BT Earbuds (+210ms)
-              </button>
+            <div class="auto-sync-metrics">
+              <div>
+                <span class="muted">Detected Audio Latency: </span>
+                <strong>
+                  {snapshot?.rendererStats.osLatencyAvailable
+                    ? `${snapshot.rendererStats.reportedOutputLatencyMs.toFixed(0)} ms`
+                    : `${snapshot?.rendererStats.reportedOutputLatencyMs.toFixed(0) ?? '0'} ms (browser default)`}
+                </strong>
+              </div>
+              <div>
+                <span class="muted">Group Sync Target: </span>
+                <strong>{snapshot?.rendererStats.groupDelayMs.toFixed(0) ?? '200'} ms</strong>
+                <span class="muted"> · Active Lead: </span>
+                <strong>{snapshot?.rendererStats.effectiveLeadMs.toFixed(0) ?? '200'} ms</strong>
+              </div>
             </div>
-            <p class="hint">
-              Increase (+ms) if your Bluetooth earphones sound behind the room; decrease if ahead.
-            </p>
+            <button class="link-btn" onClick={() => setShowManualCal((v) => !v)}>
+              {showManualCal
+                ? 'Hide Manual Fine-Tune'
+                : `Manual Fine-Tune (Optional${manualCalMs !== 0 ? `: ${manualCalMs > 0 ? '+' : ''}${manualCalMs} ms` : ''})`}
+            </button>
+            {showManualCal && (
+              <div class="slider-block" style={{ marginTop: '8px' }}>
+                <div class="slider-label">
+                  <span>Manual Trim</span>
+                  <span>{manualCalMs > 0 ? `+${manualCalMs} ms` : `${manualCalMs} ms`}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-250}
+                  max={250}
+                  step={5}
+                  value={manualCalMs}
+                  onInput={(e) => handleCalChange(Number((e.target as HTMLInputElement).value))}
+                />
+                <div class="preset-row">
+                  <button class="chip" onClick={() => handleCalChange(0)}>
+                    Reset (0ms)
+                  </button>
+                  <button class="chip" onClick={() => handleCalChange(170)}>
+                    iOS AirPods (+170ms)
+                  </button>
+                </div>
+                <p class="hint">
+                  Only needed if your browser hides Bluetooth delay (common on iOS Safari).
+                </p>
+              </div>
+            )}
           </div>
 
           <button class="link-btn" onClick={() => setShowDiag((v) => !v)}>
