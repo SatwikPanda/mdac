@@ -1,0 +1,24 @@
+[package]
+name = "mdas-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+mdas-net = { path = "../mdas-net" }
+mdas-protocol = { path = "../mdas-protocol" }
+mime_guess.workspace = true
+rand.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"

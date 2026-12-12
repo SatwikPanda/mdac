@@ -1,0 +1,13 @@
+[package]
+name = "mdas-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mdas-audio = { path = "../mdas-audio" }
+mdas-net = { path = "../mdas-net" }
+mdas-protocol = { path = "../mdas-protocol" }
+mdas-server = { path = "../mdas-server" }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

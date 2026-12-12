@@ -1,0 +1,10 @@
+[package]
+name = "mdas-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+getifaddrs.workspace = true
+qrcode.workspace = true
+serde.workspace = true
+thiserror.workspace = true
