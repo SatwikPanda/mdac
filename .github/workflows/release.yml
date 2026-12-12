@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.0.1; defaults to current ref)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-frontend:
+    name: Build & Test Embedded Receiver SPA
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/receiver-web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/receiver-web/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receiver-web-dist
+          path: apps/receiver-web/dist
+          retention-days: 1
+
+  build-windows:
+    name: Build Windows Release Artifacts
+    needs: build-frontend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: receiver-web-dist
+          path: apps/receiver-web/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo test --workspace
+      - run: cargo build --release -p desktop-tauri -p desktop-host
+
+      - name: Package Windows release binaries & checksums
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          New-Item -ItemType Directory -Force -Path release-assets, stage-win | Out-Null
+
+          Copy-Item target/release/desktop-tauri.exe "release-assets/mdas-desktop-$tag-windows-x86_64.exe"
+          Copy-Item target/release/desktop-host.exe "release-assets/mdas-host-cli-$tag-windows-x86_64.exe"
+
+          Copy-Item target/release/desktop-tauri.exe "stage-win/mdas-desktop.exe"
+          Copy-Item target/release/desktop-host.exe "stage-win/mdas-host-cli.exe"
+          Copy-Item README.md "stage-win/README.md"
+
+          Compress-Archive -Path stage-win/* -DestinationPath "release-assets/mdas-$tag-windows-x86_64.zip" -Force
+
+          $hashes = Get-ChildItem release-assets -File | Sort-Object Name | ForEach-Object {
+            $h = Get-FileHash -Algorithm SHA256 $_.FullName
+            "{0}  {1}" -f $h.Hash.ToLowerInvariant(), $_.Name
+          }
+          $hashes | Set-Content -Encoding ascii release-assets/SHA256SUMS-windows.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+          retention-days: 1
+
+  build-linux:
+    name: Build Linux Headless Host Release
+    needs: build-frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: receiver-web-dist
+          path: apps/receiver-web/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo test --workspace --exclude desktop-tauri
+      - run: cargo build --release -p desktop-host
+
+      - name: Package Linux release archive & checksums
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          mkdir -p release-assets stage-linux
+          cp target/release/desktop-host stage-linux/mdas-host-cli
+          chmod +x stage-linux/mdas-host-cli
+          cp README.md stage-linux/README.md
+          tar -czf "release-assets/mdas-host-cli-${TAG}-linux-x86_64.tar.gz" -C stage-linux .
+          (cd release-assets && sha256sum "mdas-host-cli-${TAG}-linux-x86_64.tar.gz" > SHA256SUMS-linux.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-assets
+          path: release-assets
+          retention-days: 1
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: dist-release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-release-assets
+          path: dist-release
+
+      - name: Merge SHA256SUMS
+        shell: bash
+        run: |
+          cat dist-release/SHA256SUMS-windows.txt dist-release/SHA256SUMS-linux.txt > dist-release/SHA256SUMS.txt
+          rm -f dist-release/SHA256SUMS-windows.txt dist-release/SHA256SUMS-linux.txt
+          ls -la dist-release
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: MDAS ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ### MDAS (Multi-Device Audio Streaming)
+
+            Zero-internet, LAN-only real-time desktop audio broadcasting to mobile browsers (iOS Safari & Android Chrome) with embedded WASM Opus decoding.
+
+            **Included Artifacts:**
+            - `mdas-desktop-*-windows-x86_64.exe`: Standalone Windows Tauri v2 desktop host GUI (WASAPI Process Loopback + QR code + receiver dashboard)
+            - `mdas-host-cli-*-windows-x86_64.exe`: Windows headless CLI host
+            - `mdas-*-windows-x86_64.zip`: Windows bundle containing both executables and `README.md`
+            - `mdas-host-cli-*-linux-x86_64.tar.gz`: Linux x86_64 headless CLI host
+            - `SHA256SUMS.txt`: SHA-256 verification checksums for all assets
+          files: dist-release/*

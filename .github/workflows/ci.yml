@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (TypeScript + Vitest + Vite Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/receiver-web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/receiver-web/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receiver-web-dist
+          path: apps/receiver-web/dist
+          retention-days: 1
+
+  docs-integrity:
+    name: Recursive agents.md Integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify every non-ignored directory contains agents.md
+        shell: bash
+        run: |
+          missing=0
+          while IFS= read -r dir; do
+            if [ "$dir" = "." ]; then
+              if [ ! -f "AGENTS.md" ] && [ ! -f "agents.md" ]; then
+                echo "MISSING AGENTS.md in root directory"
+                missing=1
+              fi
+            elif [ ! -f "$dir/agents.md" ]; then
+              echo "MISSING agents.md in $dir"
+              missing=1
+            fi
+          done < <(find . -type d \
+            -not -path './.git*' \
+            -not -path './target*' \
+            -not -path '*/node_modules*' \
+            -not -path './apps/receiver-web/dist*' \
+            -not -path '*/gen*' \
+            -not -path './.cargo*')
+          exit "$missing"
+
+  rust-windows:
+    name: Rust Workspace (Windows)
+    needs: frontend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: receiver-web-dist
+          path: apps/receiver-web/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo test --workspace
+      - run: cargo build --workspace
+
+  rust-linux:
+    name: Rust Workspace (Linux Headless Host)
+    needs: frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: receiver-web-dist
+          path: apps/receiver-web/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo test --workspace --exclude desktop-tauri
+      - run: cargo build --workspace --exclude desktop-tauri

@@ -12,8 +12,11 @@ Every coding agent working in this repository **MUST** obey the repository struc
 mdas/                                   # Root workspace (AGENTS.md, Cargo.toml, ARCHITECTURE.md)
 ├── ARCHITECTURE.md                     # Authoritative system architecture & technical decisions
 ├── AGENTS.md                           # Root agent rules, SOTA practices, and folder creation rules
+├── README.md                           # Project overview, architecture diagram, quick start & CI/CD docs
 ├── Cargo.toml                          # Rust Cargo workspace manifest (resolver = "2")
 ├── .gitignore                          # Excludes target/, node_modules/, dist/, logs
+├── .github/                            # GitHub Actions CI/CD automation
+│   └── workflows/                      # ci.yml (PR/main checks) & release.yml (v*.*.* multi-platform release)
 ├── crates/                             # Reusable, testable Rust domain crates
 │   ├── mdas-protocol/                  # Binary packet wire format (v1), JSON control messages, error codes
 │   │   └── src/
