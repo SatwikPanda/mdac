@@ -174,6 +174,21 @@ pub async fn host_kick_device(
     Json(build_payload(&state)).into_response()
 }
 
+pub async fn host_test_tone(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    if let Err(e) = require_loopback(addr) {
+        return e.into_response();
+    }
+    // 150 frames * 20ms = 3.0 seconds of dual-tone audio injected directly into Opus stream
+    state
+        .audio_device
+        .test_tone_frames
+        .store(150, Ordering::Relaxed);
+    Json(build_payload(&state)).into_response()
+}
+
 fn build_payload(state: &AppState) -> HostDashboardPayload {
     let active_ip = *state
         .active_lan_ip
@@ -398,6 +413,16 @@ const HOST_DASHBOARD_HTML: &str = r#"<!doctype html>
         <button class="btn-primary" onclick="post('/api/host/stream/start')">Start / Resume</button>
         <button class="btn-warn" onclick="post('/api/host/stream/pause')">Pause</button>
         <button onclick="post('/api/host/stream/stop')">Stop Session</button>
+        <button onclick="post('/api/host/test-tone')">Broadcast 3s Test Tone</button>
+        <button id="testRxBtn" onclick="toggleTestReceiver()">Test Receiver in App</button>
+      </div>
+
+      <div id="testRxWrap" style="display:none; border:1px solid #252e3f; border-radius:12px; overflow:hidden; background:#0b0e14;">
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:#0e131b; border-bottom:1px solid #252e3f; font-size:0.8rem;">
+          <strong>Built-In Receiver Tester (Uses exact same WebSocket + WASM Opus player)</strong>
+          <button onclick="toggleTestReceiver()" style="padding:4px 8px; font-size:0.75rem;">Close</button>
+        </div>
+        <iframe id="testRxFrame" title="MDAS Receiver Tester" style="width:100%; height:440px; border:none;"></iframe>
       </div>
 
       <div class="section-label">Optional Access PIN</div>
@@ -423,6 +448,23 @@ const HOST_DASHBOARD_HTML: &str = r#"<!doctype html>
 
   <script>
     let latestUrl = '';
+    let latestLocalReceiverUrl = '';
+    let testRxOpen = false;
+    function toggleTestReceiver() {
+      testRxOpen = !testRxOpen;
+      const wrap = document.getElementById('testRxWrap');
+      const frame = document.getElementById('testRxFrame');
+      const btn = document.getElementById('testRxBtn');
+      if (testRxOpen) {
+        wrap.style.display = 'block';
+        btn.textContent = 'Hide Test Receiver';
+        if (latestLocalReceiverUrl) frame.src = latestLocalReceiverUrl;
+      } else {
+        wrap.style.display = 'none';
+        btn.textContent = 'Test Receiver in App';
+        frame.src = 'about:blank';
+      }
+    }
     async function refresh() {
       try {
         const res = await fetch('/api/host/state');
@@ -453,8 +495,12 @@ const HOST_DASHBOARD_HTML: &str = r#"<!doctype html>
     function render(data) {
       if (latestUrl !== data.pairingUrl) {
         latestUrl = data.pairingUrl;
+        latestLocalReceiverUrl = window.location.origin + '/#s=' + encodeURIComponent(data.session.sessionId) + '&t=' + encodeURIComponent(data.session.joinToken);
         document.getElementById('qr').innerHTML = data.qrSvg;
         document.getElementById('url').textContent = data.pairingUrl;
+        if (testRxOpen) {
+          document.getElementById('testRxFrame').src = latestLocalReceiverUrl;
+        }
       }
       document.getElementById('portTip').textContent = data.port;
 

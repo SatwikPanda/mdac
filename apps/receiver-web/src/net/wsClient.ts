@@ -40,6 +40,8 @@ export interface ClientSnapshot {
   jitterMs: number;
   rendererStats: RendererStats;
   decodedFrames: number;
+  decodeErrors: number;
+  lastDecoderError: string | null;
 }
 
 export function extractPairingParamsFromHash(): PairingParams {
@@ -151,6 +153,8 @@ export class ReceiverWsClient {
       jitterMs: this.timeSync.getJitterMs(),
       rendererStats: this.renderer.getStats(),
       decodedFrames: this.decodedFrames,
+      decodeErrors: this.decoder.getErrorCount(),
+      lastDecoderError: this.decoder.getLastError(),
     };
   }
 

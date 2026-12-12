@@ -1,5 +1,5 @@
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -71,11 +71,13 @@ impl MdasEngine {
         } else {
             list_render_devices()
         };
+        let test_tone_frames = Arc::new(AtomicU32::new(0));
         let audio_device_ctrl = AudioDeviceControl {
             selected_device: Arc::new(Mutex::new(cfg.device_filter.clone())),
             active_device: Arc::new(Mutex::new("Default Output".into())),
             reopen_flag: Arc::new(AtomicBool::new(false)),
             available_devices: Arc::new(Mutex::new(available_devices)),
+            test_tone_frames: Arc::clone(&test_tone_frames),
         };
 
         let server = MdasServer::spawn(ServerConfig {
@@ -116,6 +118,7 @@ impl MdasEngine {
             Box::new(encoder),
             cfg.profile,
             clock_epoch,
+            test_tone_frames,
             audio_tx,
         );
 

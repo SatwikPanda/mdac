@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -42,6 +42,7 @@ pub fn start_audio_pipeline(
     mut encoder: Box<dyn AudioEncoder>,
     profile: AudioProfile,
     clock_epoch: Instant,
+    test_tone_frames: Arc<AtomicU32>,
     out_tx: mpsc::Sender<EncodedAudioFrame>,
 ) -> AudioPipelineHandle {
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -73,6 +74,8 @@ pub fn start_audio_pipeline(
             let mut base_epoch_us: Option<u64> = None;
             let mut samples_since_base: u64 = 0;
             let mut pending_discontinuity = false;
+            let mut test_tone_phase: u64 = 0;
+            let mut test_tone_buf: Vec<f32> = Vec::with_capacity(needed_interleaved);
 
             while !enc_stop.load(Ordering::Relaxed) {
                 let Ok(chunk) = consumer.pop() else {
@@ -97,9 +100,26 @@ pub fn start_audio_pipeline(
                 accumulator.extend_from_slice(&resampled_scratch);
 
                 while accumulator.len() >= needed_interleaved {
-                    let frame_slice = &accumulator[..needed_interleaved];
+                    let remaining_tone = test_tone_frames.load(Ordering::Relaxed);
+                    let frame_slice: &[f32] = if remaining_tone > 0 {
+                        test_tone_frames.store(remaining_tone.saturating_sub(1), Ordering::Relaxed);
+                        test_tone_buf.clear();
+                        for _ in 0..frame_samples {
+                            let t = (test_tone_phase as f32) / 48_000.0;
+                            let chime = ((2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                                + (2.0 * std::f32::consts::PI * 554.37 * t).sin())
+                                * 0.22;
+                            test_tone_buf.push(chime);
+                            test_tone_buf.push(chime);
+                            test_tone_phase = test_tone_phase.wrapping_add(1);
+                        }
+                        &test_tone_buf
+                    } else {
+                        test_tone_phase = 0;
+                        &accumulator[..needed_interleaved]
+                    };
                     let peak_level = compute_peak_abs(frame_slice);
-                    let is_silence = chunk.is_silence || peak_level < 1e-5;
+                    let is_silence = (remaining_tone == 0 && chunk.is_silence) || peak_level < 1e-5;
 
                     match encoder.encode_stereo_f32(frame_slice, &mut opus_out) {
                         Ok(opus_len) => {
@@ -179,6 +199,7 @@ mod tests {
             Box::new(enc),
             profile,
             Instant::now(),
+            Arc::new(AtomicU32::new(0)),
             tx,
         );
 

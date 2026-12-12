@@ -35,6 +35,7 @@ export function App() {
   });
   const [showDiag, setShowDiag] = useState(false);
   const [showManualCal, setShowManualCal] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ClientSnapshot | null>(null);
 
   const timeSyncRef = useRef<TimeSyncEngine | null>(null);
@@ -85,14 +86,16 @@ export function App() {
     if (!rendererRef.current || !decoderRef.current || !clientRef.current || !anchorRef.current) {
       return;
     }
+    setJoinError(null);
     try {
       localStorage.setItem('mdas_nickname', nickname);
     } catch {
       // Ignore storage failure
     }
 
-    await rendererRef.current.unlockFromUserGesture();
-    await anchorRef.current.startFromUserGesture(
+    // Call unlock synchronously inside user tap before awaiting anything else
+    const unlockPromise = rendererRef.current.unlockFromUserGesture();
+    const anchorPromise = anchorRef.current.startFromUserGesture(
       () => {
         setMuted(false);
         clientRef.current?.setMuted(false);
@@ -102,10 +105,16 @@ export function App() {
         clientRef.current?.setMuted(true);
       },
     );
-    await decoderRef.current.waitReady();
 
-    setJoined(true);
-    clientRef.current.connect(nickname, pin, pinRequired);
+    try {
+      await unlockPromise;
+      await anchorPromise;
+      await decoderRef.current.waitReady();
+      setJoined(true);
+      clientRef.current.connect(nickname, pin, pinRequired);
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleLeave = () => {
@@ -172,6 +181,8 @@ export function App() {
             </div>
           )}
 
+          {joinError && <div class="alert">{joinError}</div>}
+
           <label class="field">
             <span>Device Nickname</span>
             <input
@@ -221,6 +232,28 @@ export function App() {
           </div>
 
           {snapshot?.fatalError && <div class="alert">{snapshot.statusMessage}</div>}
+          {snapshot?.lastDecoderError && (
+            <div class="alert">Decoder error: {snapshot.lastDecoderError}</div>
+          )}
+
+          <div class="slider-block">
+            <div class="slider-label">
+              <span>Incoming Audio Signal</span>
+              <span>
+                {snapshot
+                  ? `${Math.min(100, Math.round(snapshot.rendererStats.decodedPeak * 100))}%`
+                  : '0%'}
+              </span>
+            </div>
+            <div class="meter-track">
+              <div
+                class="meter-fill"
+                style={{
+                  width: `${snapshot ? Math.min(100, Math.round(snapshot.rendererStats.decodedPeak * 100)) : 0}%`,
+                }}
+              />
+            </div>
+          </div>
 
           <div class="controls-grid">
             <button
@@ -332,10 +365,19 @@ export function App() {
                 <dd>{snapshot.rendererStats.reportedOutputLatencyMs.toFixed(0)} ms</dd>
               </div>
               <div>
-                <dt>Decoded / Late Drops</dt>
+                <dt>AudioContext</dt>
+                <dd>{snapshot.rendererStats.audioContextState}</dd>
+              </div>
+              <div>
+                <dt>Decoded / Scheduled / Late</dt>
                 <dd>
-                  {snapshot.decodedFrames} / {snapshot.rendererStats.droppedLateFrames}
+                  {snapshot.decodedFrames} / {snapshot.rendererStats.scheduledFrames} /{' '}
+                  {snapshot.rendererStats.droppedLateFrames}
                 </dd>
+              </div>
+              <div>
+                <dt>Decode Errors</dt>
+                <dd>{snapshot.decodeErrors}</dd>
               </div>
             </dl>
           )}

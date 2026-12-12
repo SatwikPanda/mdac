@@ -1,5 +1,5 @@
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -19,7 +19,7 @@ use crate::assets::serve_static;
 use crate::fanout::AudioFanout;
 use crate::host_api::{
     host_dashboard_page, host_get_state, host_kick_device, host_regen_qr, host_select_audio_device,
-    host_select_nic, host_set_pin, host_set_state,
+    host_select_nic, host_set_pin, host_set_state, host_test_tone,
 };
 use crate::session::{SessionConfig, SessionManager};
 use crate::ws::ws_handler;
@@ -39,6 +39,7 @@ pub struct AudioDeviceControl {
     pub active_device: Arc<Mutex<String>>,
     pub reopen_flag: Arc<AtomicBool>,
     pub available_devices: Arc<Mutex<Vec<String>>>,
+    pub test_tone_frames: Arc<AtomicU32>,
 }
 
 impl Default for AudioDeviceControl {
@@ -48,6 +49,7 @@ impl Default for AudioDeviceControl {
             active_device: Arc::new(Mutex::new("Default Output".into())),
             reopen_flag: Arc::new(AtomicBool::new(false)),
             available_devices: Arc::new(Mutex::new(Vec::new())),
+            test_tone_frames: Arc::new(AtomicU32::new(0)),
         }
     }
 }
@@ -148,6 +150,7 @@ impl MdasServer {
             .route("/api/host/pin", post(host_set_pin))
             .route("/api/host/nic", post(host_select_nic))
             .route("/api/host/audio-device", post(host_select_audio_device))
+            .route("/api/host/test-tone", post(host_test_tone))
             .route("/api/host/kick/{id}", post(host_kick_device))
             .fallback(get(serve_static))
             .with_state(state);

@@ -6,6 +6,7 @@ Contains all TypeScript/Preact source modules for the mobile receiver SPA, clean
 ## Inventory
 - `main.tsx` — Preact application mount entry.
 - `styles.css` — Dark-room-first mobile stylesheet (zero external fonts).
+- `vite-env.d.ts` — Vite client/worker ambient TypeScript types.
 - `protocol/` — Binary framing (`0x01`/`0x02`/`0x03`) & control JSON schemas.
 - `sync/` — 4-timestamp SNTP clock sync, Min-RTT/Median filter, and 3-tier PI drift controller.
 - `audio/` — WASM `opus-decoder` Web Worker wrapper, `AudioBufferSourceNode` look-ahead renderer, iOS background anchor.

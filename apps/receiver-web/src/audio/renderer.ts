@@ -12,6 +12,8 @@ export interface RendererStats {
   osLatencyAvailable: boolean;
   groupDelayMs: number;
   effectiveLeadMs: number;
+  decodedPeak: number;
+  scheduledFrames: number;
   droppedLateFrames: number;
   hardResyncCount: number;
   playbackRate: number;
@@ -56,10 +58,13 @@ export class LookAheadBufferRenderer implements AudioRenderer {
 
   private initialized = false;
   private nextPlayTimeCtx = 0;
+  private consecutiveLateDrops = 0;
+  private scheduledFrames = 0;
   private droppedLateFrames = 0;
   private hardResyncCount = 0;
   private lastSyncErrorMs = 0;
   private lastPlaybackRate = 1.0;
+  private lastPeak = 0;
 
   constructor(timeSync: TimeSyncEngine) {
     this.timeSync = timeSync;
@@ -112,6 +117,7 @@ export class LookAheadBufferRenderer implements AudioRenderer {
   public flush(): void {
     this.initialized = false;
     this.nextPlayTimeCtx = 0;
+    this.consecutiveLateDrops = 0;
     this.drift.reset();
   }
 
@@ -137,21 +143,10 @@ export class LookAheadBufferRenderer implements AudioRenderer {
   }
 
   private hostTsUsToCtxSec(ctx: AudioContext, hostTsUs: number): number {
+    // Anchor directly against (performance.now(), ctx.currentTime) so Android Chrome
+    // AAudio/OpenSL getOutputTimestamp() driver lag never corrupts scheduling.
     const targetPerfMs = this.timeSync.hostTsUsToClientPerfMs(hostTsUs);
-    const nowPerfMs = performance.now();
-    const ts = typeof ctx.getOutputTimestamp === 'function' ? ctx.getOutputTimestamp() : null;
-    const hasValidTimestamp =
-      ts !== null &&
-      typeof ts.contextTime === 'number' &&
-      typeof ts.performanceTime === 'number' &&
-      ts.contextTime > 0 &&
-      ts.performanceTime > 0 &&
-      Math.abs(ts.performanceTime - nowPerfMs) < 500;
-
-    const anchorPerfMs = hasValidTimestamp ? (ts.performanceTime as number) : nowPerfMs;
-    const anchorCtxSec = hasValidTimestamp ? (ts.contextTime as number) : ctx.currentTime;
-
-    return anchorCtxSec + (targetPerfMs - anchorPerfMs) / 1000;
+    return ctx.currentTime + (targetPerfMs - performance.now()) / 1000;
   }
 
   public schedulePcm(
@@ -183,12 +178,21 @@ export class LookAheadBufferRenderer implements AudioRenderer {
       this.manualCalSec,
     );
     this.lastEffectiveLeadMs = effectiveLeadSec * 1000;
-    const idealPlayCtx = this.hostTsUsToCtxSec(ctx, hostTsUs) + effectiveLeadSec;
+    let idealPlayCtx = this.hostTsUsToCtxSec(ctx, hostTsUs) + effectiveLeadSec;
 
-    // Drop frames already too far in the past
+    // If frames arrive late, drop up to 4 stale packets, then force-reanchor so audio
+    // can never get permanently stuck dropping every incoming packet.
     if (idealPlayCtx + frameDurSec < nowCtx + 0.005) {
-      this.droppedLateFrames++;
-      return;
+      this.consecutiveLateDrops++;
+      if (this.initialized && this.consecutiveLateDrops < 5) {
+        this.droppedLateFrames++;
+        return;
+      }
+      idealPlayCtx = nowCtx + effectiveLeadSec;
+      this.nextPlayTimeCtx = idealPlayCtx;
+      this.consecutiveLateDrops = 0;
+    } else {
+      this.consecutiveLateDrops = 0;
     }
 
     if (!this.initialized || this.nextPlayTimeCtx < nowCtx) {
@@ -206,20 +210,34 @@ export class LookAheadBufferRenderer implements AudioRenderer {
       this.hardResyncCount++;
     }
 
+    let framePeak = 0;
     const audioBuffer = ctx.createBuffer(numChannels, numSamples, sampleRate);
     for (let ch = 0; ch < numChannels; ch++) {
       const samples = channelData[ch];
+      for (let i = 0; i < samples.length; i += 8) {
+        const a = Math.abs(samples[i]);
+        if (a > framePeak) framePeak = a;
+      }
       if (step.hardResync || discontinuity) {
         applyMicroFadeIn(samples, 240);
       }
       audioBuffer.getChannelData(ch).set(samples);
     }
+    this.lastPeak = this.lastPeak * 0.5 + framePeak * 0.5;
 
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
     source.playbackRate.value = step.playbackRate;
     source.connect(this.gainNode);
+    source.onended = () => {
+      try {
+        source.disconnect();
+      } catch {
+        // Ignore already-disconnected source
+      }
+    };
     source.start(this.nextPlayTimeCtx);
+    this.scheduledFrames++;
 
     this.nextPlayTimeCtx += frameDurSec / step.playbackRate;
   }
@@ -234,6 +252,8 @@ export class LookAheadBufferRenderer implements AudioRenderer {
       osLatencyAvailable: this.hasOsOutputLatency(),
       groupDelayMs: this.groupDelaySec * 1000,
       effectiveLeadMs: this.lastEffectiveLeadMs,
+      decodedPeak: this.lastPeak,
+      scheduledFrames: this.scheduledFrames,
       droppedLateFrames: this.droppedLateFrames,
       hardResyncCount: this.hardResyncCount,
       playbackRate: this.lastPlaybackRate,

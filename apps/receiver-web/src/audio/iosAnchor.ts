@@ -4,6 +4,14 @@ interface AudioSessionNavigator extends Navigator {
   };
 }
 
+function isIosDevice(): boolean {
+  const ua = navigator.userAgent;
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
 export class IosBackgroundAnchor {
   private audioEl: HTMLAudioElement | null = null;
 
@@ -17,21 +25,25 @@ export class IosBackgroundAnchor {
       }
     }
 
-    if (!this.audioEl) {
-      const el = document.createElement('audio');
-      el.src = '/silent.wav';
-      el.loop = true;
-      el.setAttribute('playsinline', '');
-      el.volume = 0.01;
-      el.style.display = 'none';
-      document.body.appendChild(el);
-      this.audioEl = el;
-    }
+    // Only use the silent <audio> anchor on iOS/iPadOS where Web Audio gets muted by the
+    // hardware silent switch. On Android Chrome, a competing <audio> element is unnecessary.
+    if (isIosDevice()) {
+      if (!this.audioEl) {
+        const el = document.createElement('audio');
+        el.src = '/silent.wav';
+        el.loop = true;
+        el.setAttribute('playsinline', '');
+        el.volume = 0.01;
+        el.style.display = 'none';
+        document.body.appendChild(el);
+        this.audioEl = el;
+      }
 
-    try {
-      await this.audioEl.play();
-    } catch {
-      // Autoplay fallback may fail if not inside direct gesture; ignore non-fatal
+      try {
+        await this.audioEl.play();
+      } catch {
+        // Autoplay fallback may fail if not inside direct gesture; ignore non-fatal
+      }
     }
 
     if ('mediaSession' in navigator) {
