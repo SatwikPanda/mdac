@@ -1,0 +1,16 @@
+[package]
+name = "desktop-tauri"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+mdas-audio = { path = "../../crates/mdas-audio" }
+mdas-core = { path = "../../crates/mdas-core" }
+tauri.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

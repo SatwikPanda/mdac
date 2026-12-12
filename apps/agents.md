@@ -4,7 +4,8 @@
 Contains all user-facing deployable executables and web applications. Domain logic should live in `crates/` (Rust) or pure modules inside the app; `apps/` owns packaging, UI presentation, and runtime wiring.
 
 ## Inventory
-- `desktop-host/` — Runnable desktop host binary launching `MdasEngine`, terminal QR code, and localhost Host Control Dashboard.
+- `desktop-host/` — Headless CLI host binary launching `MdasEngine` and printing terminal QR code.
+- `desktop-tauri/` — Native Tauri v2 GUI desktop application displaying the Host Control Dashboard window.
 - `receiver-web/` — Zero-CDN Vite + Preact + TypeScript mobile receiver web application embedded into `mdas-server`.
 
 ## Invariants

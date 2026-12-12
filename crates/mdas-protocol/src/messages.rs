@@ -25,7 +25,7 @@ impl Default for AudioStreamConfig {
             channels: 2,
             frame_duration_ms: 20,
             bitrate_bps: 128_000,
-            recommended_group_delay_ms: 150,
+            recommended_group_delay_ms: 300,
         }
     }
 }

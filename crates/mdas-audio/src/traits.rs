@@ -58,7 +58,7 @@ impl AudioProfile {
             channels: 2,
             frame_duration_ms: self.frame_duration_ms(),
             bitrate_bps: self.bitrate_bps(),
-            recommended_group_delay_ms: 150,
+            recommended_group_delay_ms: 300,
         }
     }
 }

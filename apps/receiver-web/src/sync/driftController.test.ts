@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DriftController, MAX_RATE_DELTA, applyMicroFadeIn } from './driftController';
+import {
+  DriftController,
+  MAX_RATE_DELTA,
+  MIN_BUFFER_FLOOR_SEC,
+  applyMicroFadeIn,
+  computeEffectiveLeadSec,
+} from './driftController';
 
 describe('DriftController', () => {
   it('holds 1.0 within ±2ms deadband', () => {
@@ -35,5 +41,10 @@ describe('DriftController', () => {
     expect(buf[0]).toBe(0);
     expect(buf[1]).toBeCloseTo(0.25);
     expect(buf[3]).toBeCloseTo(0.75);
+  });
+
+  it('clamps effective playout lead to >= 80ms even when Bluetooth outputLatency exceeds groupDelay', () => {
+    expect(computeEffectiveLeadSec(0.15, 0.28, 0)).toBeCloseTo(MIN_BUFFER_FLOOR_SEC);
+    expect(computeEffectiveLeadSec(0.3, 0.2, 0)).toBeCloseTo(0.1);
   });
 });

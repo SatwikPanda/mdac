@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -58,6 +59,7 @@ pub struct SessionSnapshot {
     pub state: StreamState,
     pub listener_count: u16,
     pub max_listeners: u16,
+    pub peak_level: f32,
     pub audio_config: AudioStreamConfig,
     pub receivers: Vec<ReceiverSnapshot>,
 }
@@ -106,6 +108,7 @@ struct SessionInner {
 #[derive(Clone)]
 pub struct SessionManager {
     clock_epoch: Instant,
+    peak_level_bits: Arc<AtomicU32>,
     inner: Arc<Mutex<SessionInner>>,
     control_tx: broadcast::Sender<ControlBroadcast>,
 }
@@ -133,9 +136,19 @@ impl SessionManager {
         };
         Self {
             clock_epoch: cfg.clock_epoch,
+            peak_level_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             inner: Arc::new(Mutex::new(inner)),
             control_tx,
         }
+    }
+
+    pub fn set_peak_level(&self, peak: f32) {
+        self.peak_level_bits
+            .store(peak.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn peak_level(&self) -> f32 {
+        f32::from_bits(self.peak_level_bits.load(Ordering::Relaxed))
     }
 
     pub fn host_now_us(&self) -> u64 {
@@ -200,6 +213,7 @@ impl SessionManager {
             state: g.state,
             listener_count: g.receivers.len() as u16,
             max_listeners: g.max_listeners,
+            peak_level: self.peak_level(),
             audio_config: g.audio_config.clone(),
             receivers,
         }

@@ -1,8 +1,20 @@
 export const DEADBAND_SEC = 0.002;
 export const HARD_RESYNC_SEC = 0.04;
 export const MAX_RATE_DELTA = 0.005;
+export const MIN_BUFFER_FLOOR_SEC = 0.08;
 const KP = 0.25;
 const KI = 0.05;
+
+export function computeEffectiveLeadSec(
+  groupDelaySec: number,
+  reportedOutputLatencySec: number,
+  manualCalSec: number,
+): number {
+  return Math.max(
+    MIN_BUFFER_FLOOR_SEC,
+    groupDelaySec - reportedOutputLatencySec - manualCalSec,
+  );
+}
 
 export interface DriftStepResult {
   playbackRate: number;

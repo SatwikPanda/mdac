@@ -1,4 +1,8 @@
-import { DriftController, applyMicroFadeIn } from '../sync/driftController';
+import {
+  DriftController,
+  applyMicroFadeIn,
+  computeEffectiveLeadSec,
+} from '../sync/driftController';
 import { TimeSyncEngine } from '../sync/timeSync';
 
 export interface RendererStats {
@@ -41,7 +45,7 @@ export class LookAheadBufferRenderer implements AudioRenderer {
 
   private volume01 = 1.0;
   private muted = false;
-  private groupDelaySec = 0.15;
+  private groupDelaySec = 0.3;
   private manualCalSec = 0.0;
 
   private initialized = false;
@@ -116,15 +120,17 @@ export class LookAheadBufferRenderer implements AudioRenderer {
 
   private hostTsUsToCtxSec(ctx: AudioContext, hostTsUs: number): number {
     const targetPerfMs = this.timeSync.hostTsUsToClientPerfMs(hostTsUs);
+    const nowPerfMs = performance.now();
     const ts = typeof ctx.getOutputTimestamp === 'function' ? ctx.getOutputTimestamp() : null;
     const hasValidTimestamp =
       ts !== null &&
       typeof ts.contextTime === 'number' &&
       typeof ts.performanceTime === 'number' &&
       ts.contextTime > 0 &&
-      ts.performanceTime > 0;
+      ts.performanceTime > 0 &&
+      Math.abs(ts.performanceTime - nowPerfMs) < 500;
 
-    const anchorPerfMs = hasValidTimestamp ? (ts.performanceTime as number) : performance.now();
+    const anchorPerfMs = hasValidTimestamp ? (ts.performanceTime as number) : nowPerfMs;
     const anchorCtxSec = hasValidTimestamp ? (ts.contextTime as number) : ctx.currentTime;
 
     return anchorCtxSec + (targetPerfMs - anchorPerfMs) / 1000;
@@ -152,12 +158,12 @@ export class LookAheadBufferRenderer implements AudioRenderer {
     const frameDurSec = numSamples / sampleRate;
     const nowCtx = ctx.currentTime;
 
-    // Positive manualCalSec means "play earlier" (compensating higher BT delay)
-    const idealPlayCtx =
-      this.hostTsUsToCtxSec(ctx, hostTsUs) +
-      this.groupDelaySec -
-      this.getReportedOutputLatencySec() -
-      this.manualCalSec;
+    const effectiveLeadSec = computeEffectiveLeadSec(
+      this.groupDelaySec,
+      this.getReportedOutputLatencySec(),
+      this.manualCalSec,
+    );
+    const idealPlayCtx = this.hostTsUsToCtxSec(ctx, hostTsUs) + effectiveLeadSec;
 
     // Drop frames already too far in the past
     if (idealPlayCtx + frameDurSec < nowCtx + 0.005) {

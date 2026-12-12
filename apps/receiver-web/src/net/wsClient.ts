@@ -296,16 +296,21 @@ export class ReceiverWsClient {
       const payloadCopy = new Uint8Array(parsed.opusPayload.byteLength);
       payloadCopy.set(parsed.opusPayload);
 
-      void this.decoder.decodeFrame(payloadCopy).then((decoded) => {
-        if (!decoded) return;
-        this.decodedFrames++;
-        this.renderer.schedulePcm(
-          decoded.channelData,
-          decoded.sampleRate,
-          parsed.hostTsUs,
-          discontinuity,
-        );
-      });
+      void this.decoder
+        .decodeFrame(payloadCopy)
+        .then((decoded) => {
+          if (!decoded) return;
+          this.decodedFrames++;
+          this.renderer.schedulePcm(
+            decoded.channelData,
+            decoded.sampleRate,
+            parsed.hostTsUs,
+            discontinuity,
+          );
+        })
+        .catch(() => {
+          // Ignore transient decode error on corrupt frame
+        });
     }
   }
 

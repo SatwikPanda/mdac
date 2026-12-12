@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wasapi::{
@@ -10,15 +10,46 @@ use wasapi::{
 use crate::traits::{AudioCaptureSource, AudioError, PcmChunk};
 
 pub struct WasapiLoopbackCapture {
-    pub device_name_filter: Option<String>,
+    pub selected_device: Arc<Mutex<Option<String>>>,
+    pub reopen_flag: Arc<AtomicBool>,
+    pub active_device_out: Arc<Mutex<String>>,
 }
 
 impl Default for WasapiLoopbackCapture {
     fn default() -> Self {
         Self {
-            device_name_filter: None,
+            selected_device: Arc::new(Mutex::new(None)),
+            reopen_flag: Arc::new(AtomicBool::new(false)),
+            active_device_out: Arc::new(Mutex::new("Default Output".into())),
         }
     }
+}
+
+pub fn list_render_devices() -> Vec<String> {
+    // Run COM MTA enumeration on a disposable worker thread so we never pollute
+    // an STA GUI main thread (e.g., Tauri's OleInitialize).
+    std::thread::spawn(|| {
+        let _ = initialize_mta();
+        let Ok(enumerator) = DeviceEnumerator::new() else {
+            return Vec::new();
+        };
+        let Ok(col) = enumerator.get_device_collection(&Direction::Render) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for dev in &col {
+            if let Ok(dev) = dev {
+                if let Ok(name) = dev.get_friendlyname() {
+                    if !name.is_empty() && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
+    })
+    .join()
+    .unwrap_or_default()
 }
 
 impl AudioCaptureSource for WasapiLoopbackCapture {
@@ -33,8 +64,16 @@ impl AudioCaptureSource for WasapiLoopbackCapture {
 
         let mut discontinuity = false;
         while !stop_flag.load(Ordering::Relaxed) {
+            self.reopen_flag.store(false, Ordering::Relaxed);
             match run_wasapi_session(&self, &mut producer, &stop_flag, &mut discontinuity) {
-                Ok(()) => break,
+                Ok(()) => {
+                    if self.reopen_flag.load(Ordering::Relaxed) && !stop_flag.load(Ordering::Relaxed)
+                    {
+                        discontinuity = true;
+                        continue;
+                    }
+                    break;
+                }
                 Err(AudioError::DeviceInvalidated) => {
                     tracing::warn!("WASAPI device invalidated; reinitializing loopback");
                     discontinuity = true;
@@ -60,7 +99,13 @@ fn run_wasapi_session(
     let enumerator = DeviceEnumerator::new()
         .map_err(|e| AudioError::CaptureInit(format!("DeviceEnumerator: {e}")))?;
 
-    let device = if let Some(filter) = &cfg.device_name_filter {
+    let filter = cfg
+        .selected_device
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let device = if let Some(filter_name) = &filter {
         let col = enumerator
             .get_device_collection(&Direction::Render)
             .map_err(|e| AudioError::CaptureInit(format!("get_device_collection: {e}")))?;
@@ -68,7 +113,11 @@ fn run_wasapi_session(
         for dev in &col {
             if let Ok(dev) = dev {
                 if let Ok(name) = dev.get_friendlyname() {
-                    if name.to_ascii_lowercase().contains(&filter.to_ascii_lowercase()) {
+                    if name == *filter_name
+                        || name
+                            .to_ascii_lowercase()
+                            .contains(&filter_name.to_ascii_lowercase())
+                    {
                         found = Some(dev);
                         break;
                     }
@@ -87,99 +136,212 @@ fn run_wasapi_session(
             .map_err(|e| AudioError::CaptureInit(format!("get_default_device: {e}")))?
     };
 
-    let dev_name = device.get_friendlyname().unwrap_or_else(|_| "Default Output".into());
-    tracing::info!("Opening WASAPI loopback on render endpoint: {dev_name}");
+    let dev_name = device
+        .get_friendlyname()
+        .unwrap_or_else(|_| "Default Output".into());
+    {
+        let mut g = cfg
+            .active_device_out
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *g = dev_name.clone();
+    }
 
     let mut audio_client = device
         .get_iaudioclient()
         .map_err(|e| AudioError::CaptureInit(format!("get_iaudioclient: {e}")))?;
 
-    // Request 48kHz stereo f32 via autoconvert so Windows handles high-quality SRC when possible
-    let desired_format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
-    let (_def_period, min_period) = audio_client
-        .get_device_period()
-        .map_err(|e| AudioError::CaptureInit(format!("get_device_period: {e}")))?;
+    let mix_format = audio_client
+        .get_mixformat()
+        .map_err(|e| AudioError::CaptureInit(format!("get_mixformat: {e}")))?;
 
-    let stream_mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: min_period.max(100_000),
+    let channels = mix_format.get_nchannels();
+    let sample_rate = mix_format.get_samplespersec();
+    let bits_per_sample = mix_format.get_bitspersample();
+    let valid_bits = mix_format.get_validbitspersample();
+    let block_align = mix_format.get_blockalign() as usize;
+    let subformat = mix_format
+        .get_subformat()
+        .unwrap_or(SampleType::Float);
+
+    tracing::info!(
+        "Opening WASAPI loopback on '{dev_name}': {sample_rate} Hz, {channels} ch, {bits_per_sample}-bit (valid {valid_bits}) {subformat}"
+    );
+
+    let stream_mode = StreamMode::PollingShared {
+        autoconvert: false,
+        buffer_duration_hns: 2_000_000, // 200ms shared buffer
     };
 
     audio_client
-        .initialize_client(&desired_format, &Direction::Capture, &stream_mode)
+        .initialize_client(&mix_format, &Direction::Capture, &stream_mode)
         .map_err(|e| AudioError::CaptureInit(format!("initialize_client: {e}")))?;
 
     let capture_client = audio_client
         .get_audiocaptureclient()
         .map_err(|e| AudioError::CaptureInit(format!("get_audiocaptureclient: {e}")))?;
 
-    let event_handle = audio_client
-        .set_get_eventhandle()
-        .map_err(|e| AudioError::CaptureInit(format!("set_get_eventhandle: {e}")))?;
-
     audio_client
         .start_stream()
         .map_err(|e| AudioError::CaptureInit(format!("start_stream: {e}")))?;
 
-    let block_align = desired_format.get_blockalign() as usize;
-    let mut byte_queue: VecDeque<u8> = VecDeque::with_capacity(block_align * 4096);
+    let mut byte_queue: VecDeque<u8> = VecDeque::with_capacity(block_align.max(4) * 4096);
     let silence_frame_count = 960usize; // 20ms @ 48kHz
     let mut last_packet_at = Instant::now();
 
-    while !stop_flag.load(Ordering::Relaxed) {
-        // Wait up to 20ms so silent desktop audio keeps advancing the stream clock
-        let _ = event_handle.wait_for_event(20);
+    while !stop_flag.load(Ordering::Relaxed) && !cfg.reopen_flag.load(Ordering::Relaxed) {
+        let mut drained_any = false;
 
-        match capture_client.read_from_device_to_deque(&mut byte_queue) {
-            Ok(_buf_info) => {
-                if !byte_queue.is_empty() {
-                    last_packet_at = Instant::now();
-                    let available_bytes = byte_queue.len();
-                    let complete_bytes = (available_bytes / 4) * 4;
-                    if complete_bytes > 0 {
-                        let mut samples = Vec::with_capacity(complete_bytes / 4);
-                        for _ in 0..(complete_bytes / 4) {
-                            let b0 = byte_queue.pop_front().unwrap_or(0);
-                            let b1 = byte_queue.pop_front().unwrap_or(0);
-                            let b2 = byte_queue.pop_front().unwrap_or(0);
-                            let b3 = byte_queue.pop_front().unwrap_or(0);
-                            samples.push(f32::from_le_bytes([b0, b1, b2, b3]));
+        loop {
+            match capture_client.get_next_packet_size() {
+                Ok(Some(0)) | Ok(None) => break,
+                Ok(Some(_frames)) => {
+                    match capture_client.read_from_device_to_deque(&mut byte_queue) {
+                        Ok(buf_info) => {
+                            drained_any = true;
+                            last_packet_at = Instant::now();
+                            let samples = decode_deque_samples(
+                                &mut byte_queue,
+                                &mix_format,
+                                subformat,
+                                bits_per_sample,
+                                buf_info.flags.silent,
+                            );
+                            if !samples.is_empty() {
+                                let chunk = PcmChunk {
+                                    samples,
+                                    sample_rate_hz: sample_rate,
+                                    channels,
+                                    discontinuity: *discontinuity || buf_info.flags.data_discontinuity,
+                                    is_silence: buf_info.flags.silent,
+                                };
+                                *discontinuity = false;
+                                let _ = producer.push(chunk);
+                            }
                         }
-                        let chunk = PcmChunk {
-                            samples,
-                            sample_rate_hz: 48_000,
-                            channels: 2,
-                            discontinuity: *discontinuity,
-                            is_silence: false,
-                        };
-                        *discontinuity = false;
-                        let _ = producer.push(chunk);
+                        Err(e) => {
+                            let msg = format!("{e}");
+                            let _ = audio_client.stop_stream();
+                            if msg.contains("0x88890004")
+                                || msg.to_ascii_lowercase().contains("invalidated")
+                            {
+                                return Err(AudioError::DeviceInvalidated);
+                            }
+                            return Err(AudioError::CaptureInit(msg));
+                        }
                     }
-                } else if last_packet_at.elapsed() >= Duration::from_millis(20) {
-                    last_packet_at = Instant::now();
-                    let chunk = PcmChunk {
-                        samples: vec![0.0f32; silence_frame_count * 2],
-                        sample_rate_hz: 48_000,
-                        channels: 2,
-                        discontinuity: *discontinuity,
-                        is_silence: true,
-                    };
-                    *discontinuity = false;
-                    let _ = producer.push(chunk);
                 }
-            }
-            Err(e) => {
-                let msg = format!("{e}");
-                if msg.contains("0x88890004") || msg.to_ascii_lowercase().contains("invalidated") {
+                Err(e) => {
+                    let msg = format!("{e}");
                     let _ = audio_client.stop_stream();
-                    return Err(AudioError::DeviceInvalidated);
+                    if msg.contains("0x88890004")
+                        || msg.to_ascii_lowercase().contains("invalidated")
+                    {
+                        return Err(AudioError::DeviceInvalidated);
+                    }
+                    return Err(AudioError::CaptureInit(msg));
                 }
-                let _ = audio_client.stop_stream();
-                return Err(AudioError::CaptureInit(msg));
             }
         }
+
+        if !drained_any && last_packet_at.elapsed() >= Duration::from_millis(20) {
+            last_packet_at = Instant::now();
+            let chunk = PcmChunk {
+                samples: vec![0.0f32; silence_frame_count * 2],
+                sample_rate_hz: 48_000,
+                channels: 2,
+                discontinuity: *discontinuity,
+                is_silence: true,
+            };
+            *discontinuity = false;
+            let _ = producer.push(chunk);
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
     }
 
     let _ = audio_client.stop_stream();
     Ok(())
+}
+
+fn decode_deque_samples(
+    queue: &mut VecDeque<u8>,
+    mix_format: &WaveFormat,
+    subformat: SampleType,
+    bits_per_sample: u16,
+    is_silent_flag: bool,
+) -> Vec<f32> {
+    let bytes_per_sample = usize::from(bits_per_sample / 8).max(1);
+    let block_align = (mix_format.get_blockalign() as usize).max(bytes_per_sample);
+    let complete_bytes = (queue.len() / block_align) * block_align;
+    if complete_bytes == 0 {
+        return Vec::new();
+    }
+
+    let sample_count = complete_bytes / bytes_per_sample;
+    let mut out = Vec::with_capacity(sample_count);
+
+    match (subformat, bits_per_sample) {
+        (SampleType::Float, 32) => {
+            for _ in 0..sample_count {
+                let b0 = queue.pop_front().unwrap_or(0);
+                let b1 = queue.pop_front().unwrap_or(0);
+                let b2 = queue.pop_front().unwrap_or(0);
+                let b3 = queue.pop_front().unwrap_or(0);
+                out.push(if is_silent_flag {
+                    0.0
+                } else {
+                    f32::from_le_bytes([b0, b1, b2, b3])
+                });
+            }
+        }
+        (SampleType::Int, 16) => {
+            for _ in 0..sample_count {
+                let b0 = queue.pop_front().unwrap_or(0);
+                let b1 = queue.pop_front().unwrap_or(0);
+                let s = i16::from_le_bytes([b0, b1]);
+                out.push(if is_silent_flag {
+                    0.0
+                } else {
+                    f32::from(s) / 32768.0
+                });
+            }
+        }
+        (SampleType::Int, 32) => {
+            for _ in 0..sample_count {
+                let b0 = queue.pop_front().unwrap_or(0);
+                let b1 = queue.pop_front().unwrap_or(0);
+                let b2 = queue.pop_front().unwrap_or(0);
+                let b3 = queue.pop_front().unwrap_or(0);
+                let s = i32::from_le_bytes([b0, b1, b2, b3]);
+                out.push(if is_silent_flag {
+                    0.0
+                } else {
+                    (s as f32) / 2147483648.0
+                });
+            }
+        }
+        (SampleType::Int, 24) => {
+            for _ in 0..sample_count {
+                let b0 = queue.pop_front().unwrap_or(0);
+                let b1 = queue.pop_front().unwrap_or(0);
+                let b2 = queue.pop_front().unwrap_or(0);
+                let sign = if (b2 & 0x80) != 0 { 0xff } else { 0x00 };
+                let s = i32::from_le_bytes([b0, b1, b2, sign]);
+                out.push(if is_silent_flag {
+                    0.0
+                } else {
+                    (s as f32) / 8388608.0
+                });
+            }
+        }
+        _ => {
+            // Drain unsupported byte alignment safely as silence
+            for _ in 0..complete_bytes {
+                let _ = queue.pop_front();
+            }
+        }
+    }
+
+    out
 }

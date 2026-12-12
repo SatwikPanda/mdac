@@ -26,7 +26,11 @@ mdas/                                   # Root workspace (AGENTS.md, Cargo.toml,
 │   └── mdas-core/                      # High-level MdasEngine orchestrating capture, net, and server
 │       └── src/
 └── apps/                               # Deployable executables and web applications
-    ├── desktop-host/                   # Runnable desktop host binary + localhost Host Control Dashboard
+    ├── desktop-host/                   # Headless CLI host binary + terminal QR code
+    │   └── src/
+    ├── desktop-tauri/                  # Native Tauri v2 GUI desktop application
+    │   ├── capabilities/
+    │   ├── icons/
     │   └── src/
     └── receiver-web/                   # Zero-CDN Vite + Preact + TS + WASM opus-decoder mobile receiver SPA
         ├── public/                     # Static media assets (silent.wav for iOS audio anchor)

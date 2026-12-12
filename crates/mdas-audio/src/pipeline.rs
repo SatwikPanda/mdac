@@ -103,10 +103,16 @@ pub fn start_audio_pipeline(
 
                     match encoder.encode_stereo_f32(frame_slice, &mut opus_out) {
                         Ok(opus_len) => {
-                            let base_us = *base_epoch_us
-                                .get_or_insert_with(|| clock_epoch.elapsed().as_micros() as u64);
-                            let host_ts_us = base_us
+                            let now_us = clock_epoch.elapsed().as_micros() as u64;
+                            let mut base_us = *base_epoch_us.get_or_insert(now_us);
+                            let mut host_ts_us = base_us
                                 .saturating_add(samples_since_base.saturating_mul(1_000_000) / 48_000);
+                            if host_ts_us.abs_diff(now_us) > 80_000 {
+                                base_epoch_us = Some(now_us);
+                                samples_since_base = 0;
+                                base_us = now_us;
+                                host_ts_us = base_us;
+                            }
                             let mut flags = 0u8;
                             if is_silence {
                                 flags |= AUDIO_FLAG_SILENCE_DTX;

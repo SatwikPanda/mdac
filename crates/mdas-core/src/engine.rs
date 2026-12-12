@@ -1,14 +1,18 @@
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use mdas_audio::{
-    start_audio_pipeline, AudioCaptureSource, AudioError, AudioPipelineHandle, AudioProfile,
-    EncodedAudioFrame, RustyOpusEncoder, SyntheticSineCapture,
+    list_render_devices, start_audio_pipeline, AudioCaptureSource, AudioError,
+    AudioPipelineHandle, AudioProfile, EncodedAudioFrame, RustyOpusEncoder, SyntheticSineCapture,
 };
 #[cfg(windows)]
 use mdas_audio::WasapiLoopbackCapture;
 use mdas_net::{discover_lan_interfaces, render_pairing_qr_unicode, LanInterface, NetError};
-use mdas_server::{MdasServer, ServerConfig, ServerError, ServerHandle, SessionConfig};
+use mdas_server::{
+    AudioDeviceControl, MdasServer, ServerConfig, ServerError, ServerHandle, SessionConfig,
+};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -62,6 +66,18 @@ impl MdasEngine {
             .map(|i| i.ipv4)
             .unwrap_or(Ipv4Addr::LOCALHOST);
 
+        let available_devices = if cfg.synthetic_audio {
+            vec!["Synthetic 440 Hz Test Tone".into()]
+        } else {
+            list_render_devices()
+        };
+        let audio_device_ctrl = AudioDeviceControl {
+            selected_device: Arc::new(Mutex::new(cfg.device_filter.clone())),
+            active_device: Arc::new(Mutex::new("Default Output".into())),
+            reopen_flag: Arc::new(AtomicBool::new(false)),
+            available_devices: Arc::new(Mutex::new(available_devices)),
+        };
+
         let server = MdasServer::spawn(ServerConfig {
             bind_ip: Ipv4Addr::UNSPECIFIED,
             port: cfg.port,
@@ -72,6 +88,7 @@ impl MdasEngine {
                 audio_config: cfg.profile.to_stream_config(),
                 clock_epoch,
             },
+            audio_device: audio_device_ctrl.clone(),
         })
         .await?;
 
@@ -83,7 +100,9 @@ impl MdasEngine {
             #[cfg(windows)]
             {
                 Box::new(WasapiLoopbackCapture {
-                    device_name_filter: cfg.device_filter,
+                    selected_device: Arc::clone(&audio_device_ctrl.selected_device),
+                    reopen_flag: Arc::clone(&audio_device_ctrl.reopen_flag),
+                    active_device_out: Arc::clone(&audio_device_ctrl.active_device),
                 })
             }
             #[cfg(not(windows))]
@@ -105,7 +124,10 @@ impl MdasEngine {
         let bridge_task = tokio::spawn(async move {
             while let Some(frame) = audio_rx.recv().await {
                 if session.is_streaming() {
+                    session.set_peak_level(frame.peak_level);
                     fanout.broadcast(&frame.packet);
+                } else {
+                    session.set_peak_level(0.0);
                 }
             }
         });

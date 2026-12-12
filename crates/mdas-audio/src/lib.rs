@@ -13,4 +13,9 @@ pub use traits::{
     AudioCaptureSource, AudioEncoder, AudioError, AudioProfile, EncodedAudioFrame, PcmChunk,
 };
 #[cfg(windows)]
-pub use wasapi_win::WasapiLoopbackCapture;
+pub use wasapi_win::{list_render_devices, WasapiLoopbackCapture};
+
+#[cfg(not(windows))]
+pub fn list_render_devices() -> Vec<String> {
+    Vec::new()
+}

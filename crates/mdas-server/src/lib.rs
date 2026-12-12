@@ -6,5 +6,5 @@ pub mod session;
 pub mod ws;
 
 pub use fanout::AudioFanout;
-pub use server::{MdasServer, ServerConfig, ServerError, ServerHandle};
+pub use server::{AudioDeviceControl, MdasServer, ServerConfig, ServerError, ServerHandle};
 pub use session::{ReceiverSnapshot, SessionConfig, SessionManager, SessionSnapshot};
