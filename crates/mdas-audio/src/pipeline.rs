@@ -124,14 +124,21 @@ pub fn start_audio_pipeline(
                     match encoder.encode_stereo_f32(frame_slice, &mut opus_out) {
                         Ok(opus_len) => {
                             let now_us = clock_epoch.elapsed().as_micros() as u64;
-                            let mut base_us = *base_epoch_us.get_or_insert(now_us);
+                            let base_us = *base_epoch_us.get_or_insert(now_us);
                             let mut host_ts_us = base_us
                                 .saturating_add(samples_since_base.saturating_mul(1_000_000) / 48_000);
-                            if host_ts_us.abs_diff(now_us) > 80_000 {
+                            let diff_signed: i128 = (now_us as i128) - (host_ts_us as i128);
+                            if diff_signed.abs() > 500_000 {
                                 base_epoch_us = Some(now_us);
                                 samples_since_base = 0;
-                                base_us = now_us;
-                                host_ts_us = base_us;
+                                host_ts_us = now_us;
+                            } else if diff_signed.abs() > 15_000 {
+                                let nudge = diff_signed.clamp(-200, 200);
+                                let nudged_base = ((base_us as i128) + nudge).max(0) as u64;
+                                base_epoch_us = Some(nudged_base);
+                                host_ts_us = nudged_base.saturating_add(
+                                    samples_since_base.saturating_mul(1_000_000) / 48_000,
+                                );
                             }
                             let mut flags = 0u8;
                             if is_silence {

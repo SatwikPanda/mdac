@@ -1,7 +1,8 @@
-export const DEADBAND_SEC = 0.002;
-export const HARD_RESYNC_SEC = 0.04;
+export const DEADBAND_SEC = 0.008;
+export const HARD_RESYNC_SEC = 0.2;
 export const MAX_RATE_DELTA = 0.005;
-export const MIN_BUFFER_FLOOR_SEC = 0.06;
+export const MAX_CATCHUP_RATE_DELTA = 0.015;
+export const MIN_BUFFER_FLOOR_SEC = 0.12;
 const KP = 0.25;
 const KI = 0.05;
 
@@ -12,7 +13,7 @@ export function computeAutoPlayoutLeadSec(
   fineTuneSec: number,
 ): number {
   const jitterFloor =
-    MIN_BUFFER_FLOOR_SEC + Math.min(0.08, Math.max(0, jitterMs / 1000) * 1.5);
+    MIN_BUFFER_FLOOR_SEC + Math.min(0.1, Math.max(0, jitterMs / 1000) * 2.0);
   return Math.max(
     jitterFloor,
     groupDelaySec - reportedOutputLatencySec - fineTuneSec,
@@ -61,7 +62,8 @@ export class DriftController {
 
     this.integralError = clamp(this.integralError + syncErrorSec * frameDurationSec, -0.05, 0.05);
     const correction = KP * syncErrorSec + KI * this.integralError;
-    const playbackRate = clamp(1.0 + correction, 1.0 - MAX_RATE_DELTA, 1.0 + MAX_RATE_DELTA);
+    const limit = Math.abs(syncErrorSec) > 0.045 ? MAX_CATCHUP_RATE_DELTA : MAX_RATE_DELTA;
+    const playbackRate = clamp(1.0 + correction, 1.0 - limit, 1.0 + limit);
 
     return {
       playbackRate,

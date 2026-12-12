@@ -1,5 +1,4 @@
 import {
-  AudioFlags,
   PROTOCOL_VERSION,
   type AudioStreamConfig,
   type ClientControlMsg,
@@ -292,9 +291,8 @@ export class ReceiverWsClient {
     }
 
     if (parsed.kind === 'audio') {
-      const discontinuity =
-        (parsed.flags & AudioFlags.StreamDiscontinuity) !== 0 ||
-        (this.lastSeq !== null && parsed.seq !== (this.lastSeq + 1) >>> 0);
+      const seqDiff = this.lastSeq === null ? 1 : (parsed.seq - this.lastSeq) >>> 0;
+      const discontinuity = seqDiff > 25;
       this.lastSeq = parsed.seq;
 
       // Copy slice before worker transfer/decode
@@ -396,7 +394,6 @@ export class ReceiverWsClient {
         this.renderer.flush();
         this.openSocket();
       } else {
-        this.renderer.flush();
         this.runFastSyncBurst();
       }
     }

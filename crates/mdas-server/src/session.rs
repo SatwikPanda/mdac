@@ -513,20 +513,20 @@ impl SessionManager {
 
 pub fn compute_auto_group_delay_ms(receivers: &[(f32, f32)]) -> u16 {
     if receivers.is_empty() {
-        return 200;
+        return 220;
     }
     let mut max_out = 0.0f32;
     let mut max_jit = 0.0f32;
     for &(out_ms, jit_ms) in receivers {
         if out_ms.is_finite() {
-            max_out = max_out.max(out_ms.clamp(0.0, 350.0));
+            max_out = max_out.max(out_ms.clamp(0.0, 420.0));
         }
         if jit_ms.is_finite() {
-            max_jit = max_jit.max(jit_ms.clamp(0.0, 80.0));
+            max_jit = max_jit.max(jit_ms.clamp(0.0, 100.0));
         }
     }
-    let jit_margin = (max_jit * 2.0).max(40.0);
-    (max_out + jit_margin + 80.0).round().clamp(140.0, 480.0) as u16
+    let jit_margin = (max_jit * 2.0).max(50.0);
+    (max_out + jit_margin + 100.0).round().clamp(160.0, 580.0) as u16
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -600,13 +600,13 @@ mod tests {
 
     #[test]
     fn computes_auto_group_delay_for_wired_and_bluetooth_mix() {
-        assert_eq!(compute_auto_group_delay_ms(&[]), 200);
-        // Wired-only (15ms output latency, 5ms jitter -> 15 + 40 + 80 = 135 -> clamped 140)
-        assert_eq!(compute_auto_group_delay_ms(&[(15.0, 5.0)]), 140);
-        // Mixed wired (15ms) + Bluetooth (240ms, 10ms jitter -> 240 + 40 + 80 = 360)
+        assert_eq!(compute_auto_group_delay_ms(&[]), 220);
+        // Wired-only (15ms output latency, 5ms jitter -> 15 + 50 + 100 = 165)
+        assert_eq!(compute_auto_group_delay_ms(&[(15.0, 5.0)]), 165);
+        // Mixed wired (15ms) + Bluetooth (240ms, 10ms jitter -> 240 + 50 + 100 = 390)
         assert_eq!(
             compute_auto_group_delay_ms(&[(15.0, 5.0), (240.0, 10.0)]),
-            360
+            390
         );
     }
 }

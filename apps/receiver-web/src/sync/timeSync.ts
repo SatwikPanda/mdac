@@ -9,6 +9,7 @@ export class TimeSyncEngine {
   private readonly samples: TimeSyncSample[] = [];
   private writeIndex = 0;
   private synced = false;
+  private totalSamples = 0;
   private offsetUs = 0;
   private lastRttUs = 0;
   private jitterMs = 0;
@@ -17,6 +18,7 @@ export class TimeSyncEngine {
     this.samples.length = 0;
     this.writeIndex = 0;
     this.synced = false;
+    this.totalSamples = 0;
     this.offsetUs = 0;
     this.lastRttUs = 0;
     this.jitterMs = 0;
@@ -51,12 +53,20 @@ export class TimeSyncEngine {
         ? bestQuartile[mid].offsetUs
         : (bestQuartile[mid - 1].offsetUs + bestQuartile[mid].offsetUs) / 2;
 
+    this.totalSamples++;
     if (!this.synced) {
       this.offsetUs = medianThetaUs;
       this.synced = true;
-    } else {
-      // Bounded EWMA slew so single noisy transitions never jump harshly
+    } else if (this.totalSamples <= 10) {
+      // Fast initial convergence during first sync burst
       this.offsetUs = this.offsetUs * 0.85 + medianThetaUs * 0.15;
+    } else {
+      const delta = medianThetaUs - this.offsetUs;
+      if (Math.abs(delta) > 250_000) {
+        this.offsetUs += delta * 0.15;
+      } else {
+        this.offsetUs += Math.max(-8_000, Math.min(8_000, delta * 0.05));
+      }
     }
   }
 

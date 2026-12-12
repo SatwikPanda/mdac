@@ -51,14 +51,19 @@ export class LookAheadBufferRenderer implements AudioRenderer {
 
   private volume01 = 1.0;
   private muted = false;
-  private groupDelaySec = 0.2;
+  private groupDelaySec = 0.22;
   private jitterMs = 10;
   private manualCalSec = 0.0;
-  private lastEffectiveLeadMs = 200;
+  private lastEffectiveLeadMs = 220;
+  private smoothedLeadSec: number | null = null;
+
+  private pendingChunks: Float32Array[][] = [];
+  private pendingSamples = 0;
+  private pendingSampleRate = 48000;
+  private pendingFirstHostTsUs = 0;
 
   private initialized = false;
   private nextPlayTimeCtx = 0;
-  private consecutiveLateDrops = 0;
   private scheduledFrames = 0;
   private droppedLateFrames = 0;
   private hardResyncCount = 0;
@@ -103,7 +108,7 @@ export class LookAheadBufferRenderer implements AudioRenderer {
   }
 
   public setGroupDelayMs(delayMs: number): void {
-    this.groupDelaySec = Math.min(0.6, Math.max(0.06, delayMs / 1000));
+    this.groupDelaySec = Math.min(0.7, Math.max(0.12, delayMs / 1000));
   }
 
   public setJitterMs(jitterMs: number): void {
@@ -114,10 +119,17 @@ export class LookAheadBufferRenderer implements AudioRenderer {
     this.manualCalSec = Math.min(0.3, Math.max(-0.3, calMs / 1000));
   }
 
+  private clearPending(): void {
+    this.pendingChunks.length = 0;
+    this.pendingSamples = 0;
+    this.pendingFirstHostTsUs = 0;
+  }
+
   public flush(): void {
     this.initialized = false;
     this.nextPlayTimeCtx = 0;
-    this.consecutiveLateDrops = 0;
+    this.smoothedLeadSec = null;
+    this.clearPending();
     this.drift.reset();
   }
 
@@ -155,73 +167,118 @@ export class LookAheadBufferRenderer implements AudioRenderer {
     hostTsUs: number,
     discontinuity: boolean,
   ): void {
+    void discontinuity;
     const ctx = this.ensureContext();
     if (ctx.state !== 'running' || !this.gainNode || !this.timeSync.isSynced()) {
       return;
-    }
-
-    if (discontinuity) {
-      this.flush();
     }
 
     const numChannels = Math.min(2, channelData.length);
     const numSamples = channelData[0]?.length ?? 0;
     if (numChannels === 0 || numSamples === 0) return;
 
-    const frameDurSec = numSamples / sampleRate;
+    if (this.pendingSamples > 0 && sampleRate !== this.pendingSampleRate) {
+      this.clearPending();
+    }
+    if (this.pendingSamples === 0) {
+      this.pendingSampleRate = sampleRate;
+      this.pendingFirstHostTsUs = hostTsUs;
+    }
+
+    this.pendingChunks.push(channelData.slice(0, numChannels));
+    this.pendingSamples += numSamples;
+
+    const targetBatchSamples = Math.round(sampleRate * 0.04);
+    const bufferAheadSec = this.initialized ? this.nextPlayTimeCtx - ctx.currentTime : 0;
+    if (this.pendingSamples >= targetBatchSamples || (this.initialized && bufferAheadSec < 0.08)) {
+      this.emitCoalescedBlock(ctx);
+    }
+  }
+
+  private emitCoalescedBlock(ctx: AudioContext): void {
+    if (!this.gainNode || this.pendingChunks.length === 0 || this.pendingSamples === 0) {
+      return;
+    }
+
+    const chunks = this.pendingChunks.splice(0, this.pendingChunks.length);
+    const totalSamples = this.pendingSamples;
+    const sampleRate = this.pendingSampleRate;
+    const blockHostTsUs = this.pendingFirstHostTsUs;
+    this.clearPending();
+
+    const numChannels = Math.min(2, chunks[0]?.length ?? 0);
+    if (numChannels === 0) return;
+
+    const blockDurSec = totalSamples / sampleRate;
     const nowCtx = ctx.currentTime;
 
-    const effectiveLeadSec = computeAutoPlayoutLeadSec(
+    const targetLeadSec = computeAutoPlayoutLeadSec(
       this.groupDelaySec,
       this.getReportedOutputLatencySec(),
       this.jitterMs,
       this.manualCalSec,
     );
-    this.lastEffectiveLeadMs = effectiveLeadSec * 1000;
-    let idealPlayCtx = this.hostTsUsToCtxSec(ctx, hostTsUs) + effectiveLeadSec;
-
-    // If frames arrive late, drop up to 4 stale packets, then force-reanchor so audio
-    // can never get permanently stuck dropping every incoming packet.
-    if (idealPlayCtx + frameDurSec < nowCtx + 0.005) {
-      this.consecutiveLateDrops++;
-      if (this.initialized && this.consecutiveLateDrops < 5) {
-        this.droppedLateFrames++;
-        return;
-      }
-      idealPlayCtx = nowCtx + effectiveLeadSec;
-      this.nextPlayTimeCtx = idealPlayCtx;
-      this.consecutiveLateDrops = 0;
+    if (this.smoothedLeadSec === null) {
+      this.smoothedLeadSec = targetLeadSec;
     } else {
-      this.consecutiveLateDrops = 0;
+      const maxSlew = Math.max(0.002, 0.002 * (blockDurSec / 0.02));
+      const delta = targetLeadSec - this.smoothedLeadSec;
+      this.smoothedLeadSec += Math.min(maxSlew, Math.max(-maxSlew, delta));
     }
+    const leadSec = this.smoothedLeadSec;
+    this.lastEffectiveLeadMs = leadSec * 1000;
+    const idealPlayCtx = this.hostTsUsToCtxSec(ctx, blockHostTsUs) + leadSec;
 
-    if (!this.initialized || this.nextPlayTimeCtx < nowCtx) {
-      this.nextPlayTimeCtx = Math.max(idealPlayCtx, nowCtx + 0.035);
+    let needsFadeIn = false;
+    let fadeSamples = 144;
+
+    if (!this.initialized) {
+      this.nextPlayTimeCtx = Math.max(idealPlayCtx, nowCtx + Math.min(0.14, leadSec));
       this.initialized = true;
+      needsFadeIn = true;
+      fadeSamples = 144;
+    } else if (this.nextPlayTimeCtx < nowCtx + 0.004) {
+      this.nextPlayTimeCtx = Math.max(idealPlayCtx, nowCtx + Math.min(0.12, leadSec));
+      this.hardResyncCount++;
+      this.drift.reset();
+      needsFadeIn = true;
+      fadeSamples = 192;
     }
 
     const syncErrorSec = this.nextPlayTimeCtx - idealPlayCtx;
-    const step = this.drift.step(syncErrorSec, frameDurSec);
+    const step = this.drift.step(syncErrorSec, blockDurSec);
     this.lastSyncErrorMs = syncErrorSec * 1000;
     this.lastPlaybackRate = step.playbackRate;
 
     if (step.hardResync) {
-      this.nextPlayTimeCtx = Math.max(idealPlayCtx, nowCtx + 0.02);
+      if (syncErrorSec > 0) {
+        this.droppedLateFrames++;
+        return;
+      }
+      this.nextPlayTimeCtx = Math.max(idealPlayCtx, nowCtx + 0.06);
       this.hardResyncCount++;
+      needsFadeIn = true;
+      fadeSamples = 192;
     }
 
     let framePeak = 0;
-    const audioBuffer = ctx.createBuffer(numChannels, numSamples, sampleRate);
+    const audioBuffer = ctx.createBuffer(numChannels, totalSamples, sampleRate);
     for (let ch = 0; ch < numChannels; ch++) {
-      const samples = channelData[ch];
-      for (let i = 0; i < samples.length; i += 8) {
-        const a = Math.abs(samples[i]);
-        if (a > framePeak) framePeak = a;
+      const dest = audioBuffer.getChannelData(ch);
+      let writePos = 0;
+      for (const chunk of chunks) {
+        const samples = chunk[ch] ?? chunk[0];
+        if (!samples) continue;
+        for (let i = 0; i < samples.length; i += 8) {
+          const a = Math.abs(samples[i]);
+          if (a > framePeak) framePeak = a;
+        }
+        dest.set(samples, writePos);
+        writePos += samples.length;
       }
-      if (step.hardResync || discontinuity) {
-        applyMicroFadeIn(samples, 240);
+      if (needsFadeIn) {
+        applyMicroFadeIn(dest, fadeSamples);
       }
-      audioBuffer.getChannelData(ch).set(samples);
     }
     this.lastPeak = this.lastPeak * 0.5 + framePeak * 0.5;
 
@@ -237,9 +294,9 @@ export class LookAheadBufferRenderer implements AudioRenderer {
       }
     };
     source.start(this.nextPlayTimeCtx);
-    this.scheduledFrames++;
+    this.scheduledFrames += chunks.length;
 
-    this.nextPlayTimeCtx += frameDurSec / step.playbackRate;
+    this.nextPlayTimeCtx += blockDurSec / step.playbackRate;
   }
 
   public getStats(): RendererStats {

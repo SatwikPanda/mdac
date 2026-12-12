@@ -6,7 +6,7 @@ Owns client-side WASM Opus decoding (`OpusDecoderWebWorker`), Web Audio playback
 ## Inventory
 - `opus.worker.ts` — Dedicated Vite-bundled Web Worker hosting WASM `OpusDecoder`.
 - `decoder.ts` — Main-thread Web Worker RPC wrapper with zero-copy `Transferable` buffers and error tracking.
-- `renderer.ts` — `AudioRenderer` interface and plain-HTTP-compatible `LookAheadBufferRenderer` using `AudioBufferSourceNode`.
+- `renderer.ts` — `AudioRenderer` interface and plain-HTTP-compatible `LookAheadBufferRenderer` using 40 ms PCM coalescing into `AudioBufferSourceNode` with smoothed playout lead slewing.
 - `iosAnchor.ts` — iOS-only silent `<audio>` loop, `navigator.mediaSession`, and optional HTTPS `navigator.audioSession`.
 
 ## Invariants

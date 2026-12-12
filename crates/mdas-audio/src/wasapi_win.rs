@@ -92,18 +92,37 @@ impl AudioCaptureSource for WasapiLoopbackCapture {
 
 fn open_loopback_client(
     filter: Option<&str>,
-) -> Result<(AudioClient, WaveFormat, String), AudioError> {
+) -> Result<(AudioClient, WaveFormat, String, Option<wasapi::Handle>), AudioError> {
     // When Auto (no specific render endpoint chosen), prefer Windows 10/11 Process Loopback
     // excluding only our own PID. This captures all system audio directly from the Windows
     // software mixer regardless of virtual 7.1 surround APOs or output switching.
     if filter.is_none() {
         let own_pid = std::process::id();
+        let desired_fmt = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
+        if let Ok(mut client) = AudioClient::new_application_loopback_client(own_pid, false) {
+            let events_mode = StreamMode::EventsShared {
+                autoconvert: true,
+                buffer_duration_hns: 2_000_000,
+            };
+            if client
+                .initialize_client(&desired_fmt, &Direction::Capture, &events_mode)
+                .is_ok()
+            {
+                if let Ok(event_handle) = client.set_get_eventhandle() {
+                    let label = "All System Audio (Windows Process Loopback)".to_string();
+                    tracing::info!(
+                        "Opening WASAPI Process Loopback (EventsShared, 200ms buffer, excluding PID {own_pid}): 48000 Hz, 2 ch, 32-bit Float"
+                    );
+                    return Ok((client, desired_fmt, label, Some(event_handle)));
+                }
+            }
+        }
+
         match AudioClient::new_application_loopback_client(own_pid, false) {
             Ok(mut client) => {
-                let desired_fmt = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
                 let mode = StreamMode::PollingShared {
                     autoconvert: true,
-                    buffer_duration_hns: 200_000,
+                    buffer_duration_hns: 2_000_000,
                 };
                 if client
                     .initialize_client(&desired_fmt, &Direction::Capture, &mode)
@@ -111,9 +130,9 @@ fn open_loopback_client(
                 {
                     let label = "All System Audio (Windows Process Loopback)".to_string();
                     tracing::info!(
-                        "Opening WASAPI Process Loopback (excluding PID {own_pid}): 48000 Hz, 2 ch, 32-bit Float"
+                        "Opening WASAPI Process Loopback (PollingShared, 200ms buffer, excluding PID {own_pid}): 48000 Hz, 2 ch, 32-bit Float"
                     );
-                    return Ok((client, desired_fmt, label));
+                    return Ok((client, desired_fmt, label, None));
                 }
             }
             Err(e) => {
@@ -189,7 +208,7 @@ fn open_loopback_client(
         .initialize_client(&mix_format, &Direction::Capture, &stream_mode)
         .map_err(|e| AudioError::CaptureInit(format!("initialize_client: {e}")))?;
 
-    Ok((audio_client, mix_format, dev_name))
+    Ok((audio_client, mix_format, dev_name, None))
 }
 
 fn run_wasapi_session(
@@ -204,7 +223,8 @@ fn run_wasapi_session(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
 
-    let (audio_client, mix_format, dev_name) = open_loopback_client(filter.as_deref())?;
+    let (audio_client, mix_format, dev_name, event_handle) =
+        open_loopback_client(filter.as_deref())?;
     {
         let mut g = cfg
             .active_device_out
@@ -230,6 +250,7 @@ fn run_wasapi_session(
     let mut byte_queue: VecDeque<u8> = VecDeque::with_capacity(block_align.max(4) * 4096);
     let silence_frame_count = 960usize; // 20ms @ 48kHz
     let mut last_packet_at = Instant::now();
+    let mut idle_silence_mode = false;
 
     while !stop_flag.load(Ordering::Relaxed) && !cfg.reopen_flag.load(Ordering::Relaxed) {
         let mut drained_any = false;
@@ -241,7 +262,11 @@ fn run_wasapi_session(
                     match capture_client.read_from_device_to_deque(&mut byte_queue) {
                         Ok(buf_info) => {
                             drained_any = true;
+                            idle_silence_mode = false;
                             last_packet_at = Instant::now();
+                            if buf_info.flags.data_discontinuity {
+                                tracing::debug!("WASAPI transient data_discontinuity flag observed");
+                            }
                             let samples = decode_deque_samples(
                                 &mut byte_queue,
                                 &mix_format,
@@ -254,7 +279,7 @@ fn run_wasapi_session(
                                     samples,
                                     sample_rate_hz: sample_rate,
                                     channels,
-                                    discontinuity: *discontinuity || buf_info.flags.data_discontinuity,
+                                    discontinuity: *discontinuity,
                                     is_silence: buf_info.flags.silent,
                                 };
                                 *discontinuity = false;
@@ -286,20 +311,29 @@ fn run_wasapi_session(
             }
         }
 
-        if !drained_any && last_packet_at.elapsed() >= Duration::from_millis(20) {
-            last_packet_at = Instant::now();
-            let chunk = PcmChunk {
-                samples: vec![0.0f32; silence_frame_count * 2],
-                sample_rate_hz: 48_000,
-                channels: 2,
-                discontinuity: *discontinuity,
-                is_silence: true,
-            };
-            *discontinuity = false;
-            let _ = producer.push(chunk);
+        if !drained_any {
+            if !idle_silence_mode && last_packet_at.elapsed() >= Duration::from_millis(80) {
+                idle_silence_mode = true;
+            }
+            if idle_silence_mode && last_packet_at.elapsed() >= Duration::from_millis(20) {
+                last_packet_at = Instant::now();
+                let chunk = PcmChunk {
+                    samples: vec![0.0f32; silence_frame_count * 2],
+                    sample_rate_hz: 48_000,
+                    channels: 2,
+                    discontinuity: *discontinuity,
+                    is_silence: true,
+                };
+                *discontinuity = false;
+                let _ = producer.push(chunk);
+            }
         }
 
-        std::thread::sleep(Duration::from_millis(10));
+        if let Some(ref h_event) = event_handle {
+            let _ = h_event.wait_for_event(25);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     let _ = audio_client.stop_stream();

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use tokio::sync::Notify;
 
-pub const CLIENT_QUEUE_CAPACITY: usize = 12;
+pub const CLIENT_QUEUE_CAPACITY: usize = 25;
 
 pub struct ClientAudioQueue {
     queue: Mutex<VecDeque<Bytes>>,
@@ -120,16 +120,16 @@ mod tests {
         let fast = fanout.register_client(1);
         let slow = fanout.register_client(2);
 
-        for seq in 0..20u8 {
+        for seq in 0..35u8 {
             fanout.broadcast(&Bytes::from(vec![seq]));
         }
 
-        // Slow client capped at 12: oldest 8 frames (0..8) were evicted, keeping 8..20
-        assert_eq!(slow.dropped_tx_frames.load(Ordering::Relaxed), 8);
+        // Slow client capped at 25: oldest 10 frames (0..10) were evicted, keeping 10..35
+        assert_eq!(slow.dropped_tx_frames.load(Ordering::Relaxed), 10);
         let first_slow = slow.pop().await.expect("slow frame");
-        assert_eq!(first_slow[0], 8);
+        assert_eq!(first_slow[0], 10);
 
         let first_fast = fast.pop().await.expect("fast frame");
-        assert_eq!(first_fast[0], 8);
+        assert_eq!(first_fast[0], 10);
     }
 }
