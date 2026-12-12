@@ -57,25 +57,44 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - run: cargo test --workspace
       - run: cargo build --release -p desktop-tauri -p desktop-host
 
-      - name: Package Windows release binaries & checksums
+      - name: Stage Windows portable binaries & archive
         shell: pwsh
         run: |
           $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           New-Item -ItemType Directory -Force -Path release-assets, stage-win | Out-Null
 
-          Copy-Item target/release/desktop-tauri.exe "release-assets/mdas-desktop-$tag-windows-x86_64.exe"
+          Copy-Item target/release/desktop-tauri.exe "release-assets/mdas-desktop-$tag-windows-x86_64-portable.exe"
           Copy-Item target/release/desktop-host.exe "release-assets/mdas-host-cli-$tag-windows-x86_64.exe"
 
           Copy-Item target/release/desktop-tauri.exe "stage-win/mdas-desktop.exe"
           Copy-Item target/release/desktop-host.exe "stage-win/mdas-host-cli.exe"
           Copy-Item README.md "stage-win/README.md"
 
-          Compress-Archive -Path stage-win/* -DestinationPath "release-assets/mdas-$tag-windows-x86_64.zip" -Force
+          Compress-Archive -Path stage-win/* -DestinationPath "release-assets/mdas-$tag-windows-x86_64-portable.zip" -Force
 
-          $hashes = Get-ChildItem release-assets -File | Sort-Object Name | ForEach-Object {
+      - name: Build Windows NSIS installer via Tauri v2 CLI
+        working-directory: apps/desktop-tauri
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Package NSIS installer & generate Windows checksums
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $nsis = Get-ChildItem target/release/bundle/nsis/*-setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsis) {
+            Write-Error "Expected NSIS setup installer under target/release/bundle/nsis/*-setup.exe"
+            exit 1
+          }
+          Copy-Item $nsis.FullName "release-assets/mdas-desktop-$tag-windows-x86_64-setup.exe"
+
+          $hashes = Get-ChildItem release-assets -File | Where-Object { $_.Name -ne 'SHA256SUMS-windows.txt' } | Sort-Object Name | ForEach-Object {
             $h = Get-FileHash -Algorithm SHA256 $_.FullName
             "{0}  {1}" -f $h.Hash.ToLowerInvariant(), $_.Name
           }
@@ -147,6 +166,22 @@ jobs:
           rm -f dist-release/SHA256SUMS-windows.txt dist-release/SHA256SUMS-linux.txt
           ls -la dist-release
 
+      - name: Clean stale assets from existing release tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            EXISTING=$(gh release view "$TAG" --json assets -q '.assets[].name')
+            for asset in $EXISTING; do
+              if [ ! -f "dist-release/$asset" ]; then
+                echo "Removing stale release asset: $asset"
+                gh release delete-asset "$TAG" "$asset" -y
+              fi
+            done
+          fi
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
@@ -158,9 +193,10 @@ jobs:
             Zero-internet, LAN-only real-time desktop audio broadcasting to mobile browsers (iOS Safari & Android Chrome) with embedded WASM Opus decoding.
 
             **Included Artifacts:**
-            - `mdas-desktop-*-windows-x86_64.exe`: Standalone Windows Tauri v2 desktop host GUI (WASAPI Process Loopback + QR code + receiver dashboard)
+            - `mdas-desktop-*-windows-x86_64-setup.exe`: Windows NSIS executable installer (`desktop-tauri`)
+            - `mdas-desktop-*-windows-x86_64-portable.exe`: Standalone portable Windows GUI executable (no install required)
+            - `mdas-*-windows-x86_64-portable.zip`: Portable Windows bundle (desktop GUI, CLI host, and `README.md`)
             - `mdas-host-cli-*-windows-x86_64.exe`: Windows headless CLI host
-            - `mdas-*-windows-x86_64.zip`: Windows bundle containing both executables and `README.md`
             - `mdas-host-cli-*-linux-x86_64.tar.gz`: Linux x86_64 headless CLI host
             - `SHA256SUMS.txt`: SHA-256 verification checksums for all assets
           files: dist-release/*

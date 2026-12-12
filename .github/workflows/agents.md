@@ -5,7 +5,7 @@ Defines automated continuous integration checks and tagged release packaging for
 
 ## Inventory
 - `ci.yml` — Runs frontend `tsc`/`vitest`/`vite build`, recursive `agents.md` integrity verification, Windows full-workspace tests/build, and Linux headless host tests/build on pushes and PRs to `main`.
-- `release.yml` — Triggered on `v*.*.*` tags (or manual `workflow_dispatch`); builds, tests, packages Windows GUI/CLI (`desktop-tauri`, `desktop-host`) and Linux CLI (`desktop-host`) binaries, generates `SHA256SUMS.txt`, and publishes a GitHub Release.
+- `release.yml` — Triggered on `v*.*.*` tags (or manual `workflow_dispatch`); builds, tests, packages Windows NSIS installer (`*-setup.exe`), portable Windows `.exe`/`.zip` (`desktop-tauri`, `desktop-host`), and Linux CLI (`desktop-host`) tarball, generates `SHA256SUMS.txt`, and publishes a GitHub Release.
 - `agents.md` — Folder documentation for `.github/workflows/`.
 
 ## Invariants

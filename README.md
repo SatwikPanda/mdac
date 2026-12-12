@@ -87,11 +87,12 @@ mdas/
 
 ### End Users (Windows)
 
-1. Download the latest release (`v0.0.1`) from [**GitHub Releases**](https://github.com/SatwikPanda/mdac/releases).
-2. Run `mdas-desktop-v0.0.1-windows-x86_64.exe` (or extract the zip and launch `mdas-desktop.exe`).
-3. If prompted by **Windows Defender Firewall**, allow access on **Private networks** so phones on your Wi-Fi can reach port `8765`.
-4. Ensure your phone and PC are on the **same Wi-Fi network**, scan the QR code with your phone's camera, and tap **Tap to Join & Listen**.
-5. To verify audio locally before guests join, click **Broadcast 3s Test Tone** and **Test Receiver in App** right inside the host window.
+1. Download the latest release (`v0.0.1`) from [**GitHub Releases**](https://github.com/SatwikPanda/mdac/releases):
+   - **Windows Installer:** Run `mdas-desktop-v0.0.1-windows-x86_64-setup.exe` for standard Start Menu installation & uninstaller support.
+   - **Portable Executable:** Run `mdas-desktop-v0.0.1-windows-x86_64-portable.exe` directly with zero installation (or extract `mdas-v0.0.1-windows-x86_64-portable.zip` for both GUI and CLI).
+2. If prompted by **Windows Defender Firewall**, allow access on **Private networks** so phones on your Wi-Fi can reach port `8765`.
+3. Ensure your phone and PC are on the **same Wi-Fi network**, scan the QR code with your phone's camera, and tap **Tap to Join & Listen**.
+4. To verify audio locally before guests join, click **Broadcast 3s Test Tone** and **Test Receiver in App** right inside the host window.
 
 ### Developers (Build from Source)
 
@@ -133,7 +134,7 @@ cargo run -p desktop-host -- --port 8765
   - `rust-windows` & `rust-linux`: Compiles and runs full workspace tests with the fresh frontend artifact embedded.
 - **Automated Releases ([`.github/workflows/release.yml`](.github/workflows/release.yml)):** Triggered when pushing a version tag (`v*.*.*`) on `main` (or via manual `workflow_dispatch`):
   - Re-verifies frontend tests/build and runs `cargo test --workspace`.
-  - Builds optimized release binaries for **Windows (`x86_64`)** (`desktop-tauri` GUI + `desktop-host` CLI + zip bundle) and **Linux (`x86_64`)** (`desktop-host` CLI tarball).
+  - Builds and packages **Windows (`x86_64`)** (`mdas-desktop-*-setup.exe` NSIS installer, `mdas-desktop-*-portable.exe`, `mdas-*-portable.zip`, `mdas-host-cli-*.exe`) and **Linux (`x86_64`)** (`desktop-host` CLI tarball).
   - Computes unified `SHA256SUMS.txt` and publishes the release + generated release notes to GitHub Releases.
 
 ---
